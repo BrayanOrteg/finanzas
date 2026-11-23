@@ -1,0 +1,1641 @@
+import { db } from "@/lib/db";
+import type {
+  Account,
+  Budget,
+  Category,
+  Debt,
+  DebtShare,
+  DebtSharePayment,
+  FamilyEntry,
+  FamilyMember,
+  RecurringRule,
+  Settings,
+  Transaction,
+  WishlistItem,
+  WishlistStatus,
+} from "@/lib/types";
+import {
+  buildSchedule,
+  currentBalanceFromSchedule,
+  standardPayment,
+  type AmortizationResult,
+} from "@/lib/finance/amortization";
+import {
+  addMonthsToKey,
+  daysUntil,
+  monthsBetween,
+  isoAddDays,
+  lastMonths,
+  monthLabel,
+  monthRange,
+  monthShortLabel,
+  nextMonths,
+  todayISO,
+} from "@/lib/finance/dates";
+import {
+  buildCalendarEvents,
+  buildCalendarTimeline,
+  debtUserFraction,
+  flowRange,
+  nextSalaryDate,
+  type CalendarEvent,
+  type CashflowEvent,
+} from "@/lib/finance/calendar";
+import { nextStatementDate, paymentDateForStatement } from "@/lib/finance/card";
+import {
+  cesantiasState,
+  primaEventsInRange,
+  primaYearAmount,
+  type BenefitsInput,
+} from "@/lib/finance/benefits";
+
+type Params = Array<string | number | null>;
+
+// node:sqlite devuelve objetos con prototipo null. React solo puede serializar
+// objetos planos hacia Client Components, así que normalizamos en la capa de datos.
+function toPlain<T>(row: unknown): T {
+  return { ...(row as Record<string, unknown>) } as T;
+}
+
+function all<T>(sql: string, params: Params = []): T[] {
+  return (db.prepare(sql).all(...params) as unknown as Array<Record<string, unknown>>).map(
+    (row) => toPlain<T>(row),
+  );
+}
+
+function one<T>(sql: string, params: Params = []): T | undefined {
+  const row = db.prepare(sql).get(...params) as unknown as
+    | Record<string, unknown>
+    | undefined;
+  return row ? toPlain<T>(row) : undefined;
+}
+
+/* ------------------------------------------------------------------ */
+/* Settings                                                            */
+/* ------------------------------------------------------------------ */
+
+export function getSettings(): Settings {
+  const rows = all<{ key: string; value: string }>("SELECT key, value FROM settings");
+  return Object.fromEntries(rows.map((row) => [row.key, row.value]));
+}
+
+export function getSetting(key: string, fallback = ""): string {
+  const row = one<{ value: string }>("SELECT value FROM settings WHERE key = ?", [key]);
+  return row?.value ?? fallback;
+}
+
+export function getNumberSetting(key: string, fallback = 0): number {
+  const value = Number(getSetting(key, String(fallback)));
+  return Number.isFinite(value) ? value : fallback;
+}
+
+export function setSetting(key: string, value: string) {
+  db.prepare(
+    "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  ).run(key, value);
+}
+
+/* ------------------------------------------------------------------ */
+/* Accounts                                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Regla única del gasto que sale de tu bolsillo en un mes. El consumo en tarjeta
+ * o crédito se excluye: esa plata ya está en el saldo de la cuenta y se descuenta
+ * cada mes como cuota, así que contarla también aquí sería restarla dos veces.
+ * Requieren el alias `t` de transactions y el JOIN de cuenta.
+ */
+const ACCOUNT_JOIN_SQL = `LEFT JOIN accounts ga ON ga.id = t.account_id`;
+const POCKET_EXPENSES_SQL = `COALESCE(SUM(CASE
+        WHEN t.type = 'expense'
+             AND (ga.type IS NULL OR ga.type NOT IN ('credit_card','loan'))
+        THEN t.amount ELSE 0 END
+      ), 0) AS expenses`;
+
+/** $100.000: a partir de aquí una diferencia de saldos merece avisarse. */
+const NOISE_FLOOR_CENTS = 10_000_000;
+
+const ACCOUNT_BALANCE_SQL = `
+  SELECT a.*,
+    a.initial_balance + COALESCE((
+      SELECT SUM(
+        CASE
+          WHEN t.type = 'income' THEN t.amount
+          WHEN t.type = 'expense' THEN -t.amount
+          WHEN t.type = 'transfer' AND t.account_id = a.id THEN -t.amount
+          WHEN t.type = 'transfer' AND t.to_account_id = a.id THEN t.amount
+          ELSE 0
+        END
+      )
+      FROM transactions t
+      WHERE (t.account_id = a.id OR t.to_account_id = a.id)
+        AND t.counted = 1
+        -- Solo movimientos ya ocurridos: lo programado a futuro no baja el
+        -- saldo de hoy (se verá en el calendario/proyección).
+        AND t.date <= date('now', 'localtime')
+    ), 0) AS balance
+  FROM accounts a
+`;
+
+export function getAccounts(includeArchived = false): Account[] {
+  return all<Account>(
+    `${ACCOUNT_BALANCE_SQL}
+     WHERE (? = 1 OR a.archived = 0)
+     ORDER BY
+       CASE a.type
+         WHEN 'cash' THEN 1 WHEN 'bank' THEN 2 WHEN 'savings' THEN 3
+         WHEN 'investment' THEN 4 WHEN 'credit_card' THEN 5 WHEN 'loan' THEN 6
+       END,
+       a.name`,
+    [includeArchived ? 1 : 0],
+  );
+}
+
+export function getAccount(id: number): Account | undefined {
+  return one<Account>(`${ACCOUNT_BALANCE_SQL} WHERE a.id = ?`, [id]);
+}
+
+export function getLiquidBalance(): number {
+  const row = one<{ total: number }>(
+    `SELECT COALESCE(SUM(balance), 0) AS total FROM (${ACCOUNT_BALANCE_SQL}
+      WHERE a.archived = 0 AND a.type IN ('cash','bank','savings'))`,
+  );
+  return Number(row?.total ?? 0);
+}
+
+export function getTotalDebtFromAccounts(): number {
+  const row = one<{ total: number }>(
+    `SELECT COALESCE(SUM(-balance), 0) AS total FROM (${ACCOUNT_BALANCE_SQL}
+      WHERE a.archived = 0 AND a.type IN ('credit_card','loan') AND balance < 0)`,
+  );
+  return Number(row?.total ?? 0);
+}
+
+/**
+ * Patrimonio bruto aproximado: saldos positivos de cuentas que son activos
+ * (efectivo, bancos, ahorros, inversiones). No resta deudas: el tope de
+ * 4.500 UVT del art. 592 ET se mide sobre el patrimonio bruto.
+ */
+export function getGrossAssets(): number {
+  const row = one<{ total: number }>(
+    `SELECT COALESCE(SUM(balance), 0) AS total FROM (${ACCOUNT_BALANCE_SQL}
+      WHERE a.archived = 0 AND a.type NOT IN ('credit_card','loan') AND balance > 0)`,
+  );
+  return Number(row?.total ?? 0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Categories                                                          */
+/* ------------------------------------------------------------------ */
+
+export function getCategories(kind?: "income" | "expense", includeArchived = false): Category[] {
+  if (kind) {
+    return all<Category>(
+      "SELECT * FROM categories WHERE kind = ? AND (? = 1 OR archived = 0) ORDER BY name",
+      [kind, includeArchived ? 1 : 0],
+    );
+  }
+  return all<Category>(
+    "SELECT * FROM categories WHERE (? = 1 OR archived = 0) ORDER BY kind DESC, name",
+    [includeArchived ? 1 : 0],
+  );
+}
+
+export function getCategory(id: number): Category | undefined {
+  return one<Category>("SELECT * FROM categories WHERE id = ?", [id]);
+}
+
+/* ------------------------------------------------------------------ */
+/* Transactions                                                        */
+/* ------------------------------------------------------------------ */
+
+export type TransactionFilters = {
+  month?: string;
+  type?: "income" | "expense" | "transfer";
+  accountId?: number;
+  categoryId?: number;
+  scope?: "personal" | "family";
+  search?: string;
+  limit?: number;
+  offset?: number;
+  /** Solo movimientos que afectan el saldo (excluye los informativos). */
+  countedOnly?: boolean;
+};
+
+function transactionWhere(filters: TransactionFilters): { sql: string; params: Params } {
+  const conditions: string[] = [];
+  const params: Params = [];
+
+  if (filters.month) {
+    const { start, end } = monthRange(filters.month);
+    conditions.push("t.date BETWEEN ? AND ?");
+    params.push(start, end);
+  }
+  if (filters.type) {
+    conditions.push("t.type = ?");
+    params.push(filters.type);
+  }
+  if (filters.accountId) {
+    conditions.push("(t.account_id = ? OR t.to_account_id = ?)");
+    params.push(filters.accountId, filters.accountId);
+  }
+  if (filters.categoryId) {
+    conditions.push("t.category_id = ?");
+    params.push(filters.categoryId);
+  }
+  if (filters.scope) {
+    conditions.push("t.scope = ?");
+    params.push(filters.scope);
+  }
+  if (filters.search) {
+    conditions.push("(t.description LIKE ? OR t.notes LIKE ?)");
+    params.push(`%${filters.search}%`, `%${filters.search}%`);
+  }
+  if (filters.countedOnly) {
+    conditions.push("t.counted = 1 AND t.origin != 'share'");
+  }
+
+  return {
+    sql: conditions.length ? `WHERE ${conditions.join(" AND ")}` : "",
+    params,
+  };
+}
+
+export function getTransactions(filters: TransactionFilters = {}): {
+  items: Transaction[];
+  total: number;
+  totals: { income: number; expense: number; net: number };
+} {
+  const where = transactionWhere(filters);
+  const limit = Math.min(filters.limit ?? 100, 500);
+  const offset = filters.offset ?? 0;
+
+  const items = all<Transaction>(
+    `SELECT t.*,
+       a.name AS account_name,
+       ta.name AS to_account_name,
+       c.name AS category_name,
+       c.color AS category_color,
+       c.icon AS category_icon,
+       fm.name AS family_member_name
+     FROM transactions t
+     LEFT JOIN accounts a ON a.id = t.account_id
+     LEFT JOIN accounts ta ON ta.id = t.to_account_id
+     LEFT JOIN categories c ON c.id = t.category_id
+     LEFT JOIN family_members fm ON fm.id = t.family_member_id
+     ${where.sql}
+     ORDER BY t.date DESC, t.id DESC
+     LIMIT ? OFFSET ?`,
+    [...where.params, limit, offset],
+  );
+
+  const countRow = one<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM transactions t ${where.sql}`,
+    where.params,
+  );
+
+  const totalsWhere = transactionWhere({ ...filters, countedOnly: true });
+  const totalsRow = one<{ income: number; expense: number }>(
+    `SELECT
+       COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount ELSE 0 END), 0) AS income,
+       COALESCE(SUM(CASE WHEN t.type = 'expense' THEN t.amount ELSE 0 END), 0) AS expense
+     FROM transactions t ${totalsWhere.sql}`,
+    totalsWhere.params,
+  );
+
+  const income = Number(totalsRow?.income ?? 0);
+  const expense = Number(totalsRow?.expense ?? 0);
+
+  return {
+    items,
+    total: Number(countRow?.n ?? 0),
+    totals: { income, expense, net: income - expense },
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Monthly summary & charts                                            */
+/* ------------------------------------------------------------------ */
+
+export type MonthSummary = {
+  month: string;
+  income: number;
+  expenses: number;
+  /**
+   * Compras del mes en tarjetas y créditos: no salieron de tu bolsillo, pero sí
+   * suman a tu deuda. Se muestra aparte para que el total cuadre con el desglose
+   * por categorías, que sí las cuenta (es tu consumo).
+   */
+  cardExpenses: number;
+  savings: number;
+  debtPayments: number;
+  familyIn: number;
+  familyOut: number;
+  count: number;
+  prevIncome: number;
+  prevExpenses: number;
+  prevSavings: number;
+};
+
+export function getMonthSummary(month: string): MonthSummary {
+  const { start, end } = monthRange(month);
+  const row = one<{
+    income: number;
+    expenses: number;
+    card_expenses: number;
+    count: number;
+    family_in: number;
+    family_out: number;
+  }>(
+    `SELECT
+       COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount ELSE 0 END), 0) AS income,
+       ${POCKET_EXPENSES_SQL},
+       COALESCE(SUM(CASE WHEN t.type = 'expense' AND ga.type IN ('credit_card','loan')
+                         THEN t.amount ELSE 0 END), 0) AS card_expenses,
+       COUNT(*) AS count,
+       COALESCE(SUM(CASE WHEN t.scope = 'family' AND t.type = 'income' THEN t.amount ELSE 0 END), 0) AS family_in,
+       COALESCE(SUM(CASE WHEN t.scope = 'family' AND t.type = 'expense' THEN t.amount ELSE 0 END), 0) AS family_out
+     FROM transactions t
+     ${ACCOUNT_JOIN_SQL}
+     WHERE t.date BETWEEN ? AND ? AND t.counted = 1 AND t.origin != 'share'`,
+    [start, end],
+  );
+
+  const debtRow = one<{ total: number }>(
+    `SELECT COALESCE(SUM(t.amount), 0) AS total
+     FROM transactions t
+     JOIN accounts a ON a.id = t.to_account_id
+     WHERE t.type = 'transfer' AND t.date BETWEEN ? AND ? AND t.counted = 1
+       AND a.type IN ('credit_card','loan')`,
+    [start, end],
+  );
+
+  const prevMonth = addMonthsToKey(month, -1);
+  const prevRange = monthRange(prevMonth);
+  const prevRow = one<{ income: number; expenses: number }>(
+    `SELECT
+       COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount ELSE 0 END), 0) AS income,
+       ${POCKET_EXPENSES_SQL}
+     FROM transactions t
+     ${ACCOUNT_JOIN_SQL}
+     WHERE t.date BETWEEN ? AND ? AND t.counted = 1 AND t.origin != 'share'`,
+    [prevRange.start, prevRange.end],
+  );
+
+  const income = Number(row?.income ?? 0);
+  const expenses = Number(row?.expenses ?? 0);
+  const prevIncome = Number(prevRow?.income ?? 0);
+  const prevExpenses = Number(prevRow?.expenses ?? 0);
+
+  return {
+    month,
+    income,
+    expenses,
+    cardExpenses: Number(row?.card_expenses ?? 0),
+    savings: income - expenses,
+    debtPayments: Number(debtRow?.total ?? 0),
+    familyIn: Number(row?.family_in ?? 0),
+    familyOut: Number(row?.family_out ?? 0),
+    count: Number(row?.count ?? 0),
+    prevIncome,
+    prevExpenses,
+    prevSavings: prevIncome - prevExpenses,
+  };
+}
+
+export type CashflowPoint = {
+  month: string;
+  label: string;
+  income: number;
+  expenses: number;
+  savings: number;
+};
+
+export function getCashflow(count = 6, from = addMonthsToKey(todayISO().slice(0, 7), 0)): CashflowPoint[] {
+  const months = lastMonths(count, from);
+  const start = monthRange(months[0]).start;
+  const end = monthRange(months[months.length - 1]).end;
+
+  const rows = all<{ month: string; income: number; expenses: number }>(
+    `SELECT substr(t.date, 1, 7) AS month,
+       COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount ELSE 0 END), 0) AS income,
+       ${POCKET_EXPENSES_SQL}
+     FROM transactions t
+     ${ACCOUNT_JOIN_SQL}
+     WHERE t.date BETWEEN ? AND ? AND t.counted = 1 AND t.origin != 'share'
+     GROUP BY substr(t.date, 1, 7)
+     ORDER BY month`,
+    [start, end],
+  );
+
+  const map = new Map(rows.map((row) => [row.month, row]));
+  return months.map((month) => {
+    const row = map.get(month);
+    const income = Number(row?.income ?? 0);
+    const expenses = Number(row?.expenses ?? 0);
+    return {
+      month,
+      label: monthShortLabel(month),
+      income,
+      expenses,
+      savings: income - expenses,
+    };
+  });
+}
+
+export type CategorySpending = {
+  id: number;
+  name: string;
+  color: string;
+  icon: string;
+  spent: number;
+  share: number;
+};
+
+export function getCategorySpending(month: string, scope: "personal" | "family" = "personal"): CategorySpending[] {
+  const { start, end } = monthRange(month);
+  const rows = all<{ id: number; name: string; color: string; icon: string; spent: number }>(
+    `SELECT COALESCE(c.id, 0) AS id,
+            COALESCE(c.name, 'Sin categoría') AS name,
+            COALESCE(c.color, '#8f8a7a') AS color,
+            COALESCE(c.icon, 'CircleEllipsis') AS icon, SUM(t.amount) AS spent
+     FROM transactions t
+     LEFT JOIN categories c ON c.id = t.category_id
+     WHERE t.type = 'expense' AND t.date BETWEEN ? AND ? AND t.scope = ?
+       AND t.counted = 1
+     GROUP BY COALESCE(c.id, 0)
+     ORDER BY spent DESC`,
+    [start, end, scope],
+  );
+  const total = rows.reduce((sum, row) => sum + Number(row.spent), 0);
+  return rows.map((row) => ({
+    ...row,
+    spent: Number(row.spent),
+    share: total > 0 ? (Number(row.spent) / total) * 100 : 0,
+  }));
+}
+
+/**
+ * Promedio mensual de lo que entra y de lo que sale de tu bolsillo.
+ * shortcut: la ventana incluye el mes en curso aunque no haya terminado, así que
+ * a principio de mes el promedio baja un poco. Se arregla promediando solo meses
+ * cerrados cuando ya tengas al menos `months` de historia.
+ */
+export function getMonthlyAverages(months = 3): { income: number; expenses: number } {
+  const from = addMonthsToKey(todayISO().slice(0, 7), -(months - 1));
+  const rows = all<{ month: string; income: number; expenses: number }>(
+    `SELECT substr(t.date, 1, 7) AS month,
+       COALESCE(SUM(CASE WHEN t.type = 'income' THEN t.amount ELSE 0 END), 0) AS income,
+       ${POCKET_EXPENSES_SQL}
+     FROM transactions t
+     ${ACCOUNT_JOIN_SQL}
+     WHERE t.date >= ? AND t.type IN ('income','expense') AND t.counted = 1
+       AND t.origin != 'share'
+     GROUP BY substr(t.date, 1, 7)`,
+    [monthRange(from).start],
+  );
+  if (!rows.length) return { income: 0, expenses: 0 };
+
+  // Se divide por la ventana, no por los meses que tienen movimientos: si solo
+  // un mes de tres tuviera datos, ese mes anomalísimo sería "tu promedio".
+  // Como mucho se divide por la historia que realmente existe.
+  const first = one<{ month: string | null }>(
+    "SELECT MIN(substr(date, 1, 7)) AS month FROM transactions WHERE counted = 1",
+  );
+  const historyMonths = first?.month
+    ? monthsBetween(first.month, todayISO().slice(0, 7)) + 1
+    : rows.length;
+  const divisor = Math.max(1, Math.min(months, historyMonths));
+
+  const totals = rows.reduce(
+    (acc, row) => ({ income: acc.income + Number(row.income), expenses: acc.expenses + Number(row.expenses) }),
+    { income: 0, expenses: 0 },
+  );
+  return {
+    income: Math.round(totals.income / divisor),
+    expenses: Math.round(totals.expenses / divisor),
+  };
+}
+
+export function getAnnualTotals(months = 12): {
+  income: number;
+  expenses: number;
+  from: string;
+} {
+  const from = addMonthsToKey(todayISO().slice(0, 7), -(months - 1));
+  const start = monthRange(from).start;
+  const row = one<{ income: number; expenses: number }>(
+    `SELECT
+       COALESCE(SUM(CASE WHEN type = 'income' THEN amount ELSE 0 END), 0) AS income,
+       COALESCE(SUM(CASE WHEN type = 'expense' THEN amount ELSE 0 END), 0) AS expenses
+     FROM transactions
+     WHERE date >= ? AND type IN ('income','expense') AND counted = 1 AND origin != 'share'`,
+    [start],
+  );
+  return {
+    income: Number(row?.income ?? 0),
+    expenses: Number(row?.expenses ?? 0),
+    from: start,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Budgets                                                             */
+/* ------------------------------------------------------------------ */
+
+export function getBudgets(month: string): Budget[] {
+  const { start, end } = monthRange(month);
+  return all<Budget>(
+    `SELECT b.*, c.name AS category_name, COALESCE(c.color, '#8f8a7a') AS category_color,
+            COALESCE(c.icon, 'CircleEllipsis') AS category_icon,
+            COALESCE((
+              SELECT SUM(t.amount) FROM transactions t
+              WHERE t.type = 'expense' AND t.category_id = b.category_id
+                AND t.scope = 'personal' AND t.date BETWEEN ? AND ? AND t.counted = 1
+            ), 0) AS spent
+     FROM budgets b
+     JOIN categories c ON c.id = b.category_id
+     WHERE b.month = ?
+     ORDER BY c.name`,
+    [start, end, month],
+  ).map((budget) => ({ ...budget, spent: Number(budget.spent ?? 0) }));
+}
+
+export function getBudgetTotals(month: string): {
+  budgeted: number;
+  spent: number;
+  remaining: number;
+  percent: number;
+} {
+  const budgets = getBudgets(month);
+  const budgeted = budgets.reduce((sum, item) => sum + item.amount, 0);
+  const spent = budgets.reduce((sum, item) => sum + (item.spent ?? 0), 0);
+  return {
+    budgeted,
+    spent,
+    remaining: budgeted - spent,
+    percent: budgeted > 0 ? (spent / budgeted) * 100 : 0,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Debts                                                               */
+/* ------------------------------------------------------------------ */
+
+export type DebtWithMetrics = Debt & {
+  currentBalance: number;
+  payment: number;
+  remainingInterest: number;
+  payoffDate: string | null;
+  progress: number;
+  schedule: AmortizationResult;
+};
+
+export function getDebts(activeOnly = true): Debt[] {
+  return all<Debt>(
+    `SELECT * FROM debts ${activeOnly ? "WHERE active = 1" : ""} ORDER BY annual_rate_ea DESC, name`,
+  );
+}
+
+export function debtMetrics(
+  debt: Debt,
+  asOf = todayISO(),
+  card?: { statementDay: number | null; paymentDay: number | null } | null,
+): DebtWithMetrics {
+  // En tarjetas, la primera cuota nace del ciclo real: compra → corte → pago.
+  // Si la deuda tiene una fecha de primera cuota explícita, esa manda.
+  let firstPaymentDate: string | null = debt.first_payment_date ?? null;
+  if (!firstPaymentDate && card?.statementDay && card?.paymentDay) {
+    const statement = nextStatementDate(debt.start_date, card.statementDay);
+    firstPaymentDate = paymentDateForStatement(statement, card.paymentDay);
+  }
+  const schedule = buildSchedule({
+    principal: debt.principal,
+    annualRateEa: debt.annual_rate_ea,
+    termMonths: debt.term_months,
+    monthlyPayment: debt.monthly_payment,
+    extraPayment: debt.extra_payment,
+    startDate: debt.start_date,
+    paymentDay: card?.paymentDay ?? debt.payment_day,
+    firstPaymentDate,
+  });
+  const currentBalance = currentBalanceFromSchedule(schedule, asOf, debt.principal);
+  const remainingInterest = schedule.rows
+    .filter((row) => row.date > asOf)
+    .reduce((sum, row) => sum + row.interest, 0);
+  const progress =
+    debt.principal > 0 ? Math.min(100, Math.max(0, (1 - currentBalance / debt.principal) * 100)) : 0;
+
+  return {
+    ...debt,
+    currentBalance,
+    payment: schedule.monthlyPayment,
+    remainingInterest,
+    payoffDate: currentBalance > 0 ? schedule.payoffDate : asOf,
+    progress,
+    schedule,
+  };
+}
+
+export function getDebtsWithMetrics(asOf = todayISO()): DebtWithMetrics[] {
+  const accounts = new Map(getAccounts(true).map((account) => [account.id, account]));
+  return getDebts().map((debt) => {
+    const account = debt.account_id ? accounts.get(debt.account_id) : undefined;
+    const card =
+      account?.type === "credit_card"
+        ? { statementDay: account.statement_day, paymentDay: account.payment_day }
+        : null;
+    return debtMetrics(debt, asOf, card);
+  });
+}
+
+export type DebtAccountLink = {
+  id: number;
+  name: string;
+  type: string;
+  /** Negativo cuando la cuenta debe dinero (tarjeta o crédito). */
+  balance: number;
+  debtIds: number[];
+  debtNames: string[];
+  /** true = el saldo de esta cuenta suma al total de deuda. */
+  counted: boolean;
+  /** Motivo por el que la cuenta no suma (si no cuenta). */
+  reason: string | null;
+  /** Partes de esta cuenta que le corresponden a otras personas. */
+  shares: DebtShare[];
+  /** Suma pendiente de esas partes. */
+  thirdPartyPending: number;
+};
+
+export type DebtOverviewItem = DebtWithMetrics & {
+  /** true = esta deuda suma al total (cuando no la cubre la cuenta). */
+  counted: boolean;
+  accountId: number | null;
+  accountName: string | null;
+  accountBalance: number | null;
+  /** Diferencia entre el saldo de la cuenta y el saldo de la deuda. */
+  difference: number | null;
+  /**
+   * Saldo que se usa para proyectar: si la cuenta es la fuente de verdad,
+   * manda el saldo de la cuenta; si no, la amortización de la deuda.
+   */
+  effectiveBalance: number;
+  /** Partes de esta deuda que le corresponden a otras personas. */
+  shares: DebtShare[];
+  /** Suma pendiente de esas partes. */
+  thirdPartyPending: number;
+  /** Saldo que te corresponde (sin las partes de otras personas). */
+  myBalance: number;
+};
+
+export type DebtOverview = {
+  /** Deuda total contada una sola vez (obligación con bancos). */
+  totalBalance: number;
+  /** Deuda que realmente te corresponde (total − partes de terceros). */
+  myTotal: number;
+  /** Pendiente que te deben otras personas por deudas compartidas. */
+  thirdPartyTotal: number;
+  /** Parte de ese pendiente que es capital (sin intereses futuros). */
+  thirdPartyPrincipalTotal: number;
+  /** Parte del saldo sin mapear que marcaste como que no te corresponde. */
+  unmodeledOtherTotal: number;
+  /** Parte que viene del módulo de deudas. */
+  totalFromDebts: number;
+  /** Parte que viene del saldo de tarjetas y créditos. */
+  totalFromAccounts: number;
+  totalPayment: number;
+  /** Cuota mensual que te corresponde (sin las partes de terceros). */
+  totalPaymentMine: number;
+  totalInterest: number;
+  nextPayoff: string | null;
+  items: DebtOverviewItem[];
+  accounts: DebtAccountLink[];
+  /** Pares donde la cuenta y la deuda parecen ser la misma obligación. */
+  overlaps: Array<{
+    accountId: number;
+    accountName: string;
+    accountBalance: number;
+    debtId: number;
+    debtName: string;
+    debtBalance: number;
+    difference: number;
+  }>;
+  /** Deudas que comparten una cuenta con modos de conteo mezclados. */
+  mixedLinks: Array<{
+    accountId: number;
+    accountName: string;
+    debtNames: string[];
+  }>;
+  /**
+   * El saldo de la cuenta no alcanza a cubrir los planes de pago registrados
+   * dentro de ella: falta el movimiento de alguna compra (o esa deuda no es de
+   * esta tarjeta). La app cuenta la plata una sola vez, así que manda el saldo
+   * del banco y este sobrante queda señalado.
+   */
+  overSubscribed: Array<{
+    accountId: number;
+    accountName: string;
+    /** Suma de los saldos de las deudas vinculadas a la cuenta. */
+    plansTotal: number;
+    /** Saldo real de la cuenta. */
+    balance: number;
+    /** Lo que sobra de planes: plansTotal - balance. */
+    overage: number;
+    debtNames: string[];
+  }>;
+  /**
+   * Saldo de tarjetas/créditos que todavía no está detallado como deuda:
+   * cuenta para el total, pero sin cuotas ni plan conocidos.
+   */
+  unmodeled: Array<{
+    accountId: number;
+    accountName: string;
+    balance: number;
+    debtsTotal: number;
+    /** Parte de ese saldo que marcaste como que no te corresponde. */
+    other: number;
+    /** Parte que sí te corresponde. */
+    mine: number;
+  }>;
+};
+
+/* ------------------------------------------------------------------ */
+/* Deudas compartidas (partes de terceros)                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Total de la deuda que le corresponde a cada parte:
+ * - Si se guardó un monto fijo, ese monto manda.
+ * - Si se guardó un porcentaje, se aplica al total a pagar del cronograma
+ *   (capital + intereses), repartiendo también los intereses.
+ */
+function shareTotal(share: DebtShare, totalToPay: number): number {
+  if (share.share_amount !== null && share.share_amount !== undefined) {
+    return Math.max(0, share.share_amount);
+  }
+  return Math.max(0, Math.round(((share.share_pct ?? 0) / 100) * totalToPay));
+}
+
+export function getDebtShares(
+  asOf = todayISO(),
+  /** Métricas ya calculadas: evita rehacer toda la amortización dos veces. */
+  precomputedDebts?: DebtWithMetrics[],
+): DebtShare[] {
+  const rows = all<DebtShare>(
+    `SELECT s.*, m.name AS member_name, d.name AS debt_name,
+            d.account_id AS debt_account_id, a.name AS account_name
+     FROM debt_shares s
+     JOIN family_members m ON m.id = s.member_id
+     LEFT JOIN debts d ON d.id = s.debt_id
+     LEFT JOIN accounts a ON a.id = s.account_id
+     ORDER BY m.name, s.id`,
+  );
+
+  const payments = all<DebtSharePayment>(
+    `SELECT p.*, a.name AS account_name
+     FROM debt_share_payments p
+     LEFT JOIN accounts a ON a.id = p.account_id
+     ORDER BY p.date DESC, p.id DESC`,
+  );
+  const paymentsByShare = new Map<number, DebtSharePayment[]>();
+  for (const payment of payments) {
+    const list = paymentsByShare.get(payment.share_id) ?? [];
+    list.push(payment);
+    paymentsByShare.set(payment.share_id, list);
+  }
+
+  const debtsById = new Map(
+    (precomputedDebts ?? getDebtsWithMetrics(asOf)).map((debt) => [debt.id, debt]),
+  );
+
+  return rows.map((share) => {
+    const list = paymentsByShare.get(share.id) ?? [];
+    const paid = list.reduce((sum, payment) => sum + payment.amount, 0);
+    let total = Math.max(0, share.share_amount ?? 0);
+    let principalPending = Math.max(0, total - paid);
+    if (share.debt_id) {
+      const debt = debtsById.get(share.debt_id);
+      // Base sobre lo que FALTA por pagar (saldo actual + intereses futuros),
+      // no sobre el total original: las cuotas ya pagadas no se le cobran.
+      const remainingToPay = debt
+        ? debt.currentBalance + debt.remainingInterest
+        : 0;
+      total = shareTotal(share, remainingToPay);
+      const pending = Math.max(0, total - paid);
+      // Para restar de tu deuda se usa solo el capital: el interés futuro de
+      // la otra persona no reduce lo que tú debes al banco hoy.
+      principalPending =
+        debt && remainingToPay > 0
+          ? Math.max(
+              0,
+              Math.round(pending * (debt.currentBalance / remainingToPay)),
+            )
+          : pending;
+    }
+    const pending = Math.max(0, total - paid);
+    principalPending = Math.min(principalPending, pending);
+    return {
+      ...share,
+      paid,
+      total,
+      pending,
+      principalPending,
+      payments: list,
+    };
+  });
+}
+
+export function getSharedPendingByMember(asOf = todayISO()): Map<number, number> {
+  const pending = new Map<number, number>();
+  for (const share of getDebtShares(asOf)) {
+    pending.set(
+      share.member_id,
+      (pending.get(share.member_id) ?? 0) + (share.pending ?? 0),
+    );
+  }
+  return pending;
+}
+
+/**
+ * Regla de "una obligación, un solo lugar que la cuenta":
+ * - Por defecto ('auto') manda el saldo de la cuenta cuando la deuda vive en
+ *   una tarjeta o crédito: ese saldo es la verdad de lo que debes hoy y la
+ *   deuda queda como plan de pago (cuota, fecha de liberación, intereses).
+ * - 'account' = el saldo de la cuenta ya incluye esta deuda.
+ * - 'separate' = es una deuda aparte: suma por su amortización y el saldo de
+ *   esa cuenta se excluye del total.
+ * - Las cuentas sin deuda vinculada siempre cuentan por su saldo.
+ */
+export function getDebtOverview(asOf = todayISO()): DebtOverview {
+  const debts = getDebtsWithMetrics(asOf);
+  const allAccounts = getAccounts();
+  const debtAccounts = allAccounts.filter((account) =>
+    ["credit_card", "loan"].includes(account.type),
+  );
+  const accountById = new Map(debtAccounts.map((account) => [account.id, account]));
+
+  // Deudas que viven en cada cuenta con saldo de deuda.
+  const debtsByAccount = new Map<number, DebtOverviewItem[]>();
+  for (const debt of debts) {
+    if (!debt.account_id) continue;
+    const list = debtsByAccount.get(debt.account_id) ?? [];
+    list.push({
+      ...debt,
+      counted: true,
+      accountId: debt.account_id,
+      accountName: null,
+      accountBalance: null,
+      difference: null,
+      effectiveBalance: debt.currentBalance,
+      shares: [],
+      thirdPartyPending: 0,
+      myBalance: debt.currentBalance,
+    });
+    debtsByAccount.set(debt.account_id, list);
+  }
+
+  // ¿El saldo de la cuenta cuenta? Si todas sus deudas son "aparte", manda la
+  // amortización de las deudas; en cualquier otro caso manda la cuenta.
+  const accountCounts = new Map<number, { counted: boolean; reason: string | null }>();
+  for (const account of debtAccounts) {
+    const linked = debtsByAccount.get(account.id) ?? [];
+    const allSeparate =
+      linked.length > 0 && linked.every((debt) => debt.account_balance_mode === "separate");
+    if (allSeparate) {
+      accountCounts.set(account.id, {
+        counted: false,
+        reason: "Las deudas de esta cuenta están marcadas como deudas aparte.",
+      });
+    } else {
+      accountCounts.set(account.id, { counted: true, reason: null });
+    }
+  }
+
+  // Partes de terceros por deuda y por cuenta.
+  const allShares = getDebtShares(asOf, debts);
+  const sharesByDebt = new Map<number, DebtShare[]>();
+  const sharesByAccount = new Map<number, DebtShare[]>();
+  for (const share of allShares) {
+    if (share.debt_id) {
+      const list = sharesByDebt.get(share.debt_id) ?? [];
+      list.push(share);
+      sharesByDebt.set(share.debt_id, list);
+    }
+    if (share.account_id) {
+      const list = sharesByAccount.get(share.account_id) ?? [];
+      list.push(share);
+      sharesByAccount.set(share.account_id, list);
+    }
+  }
+  const pendingOf = (list: DebtShare[]) =>
+    list.reduce((sum, share) => sum + (share.pending ?? 0), 0);
+
+  // Abonos de terceros que entraron directo a la cuenta de la deuda (la
+  // tarjeta). Esa plata ya bajó el saldo de la cuenta, así que también debe
+  // bajar el saldo de la deuda: si no, el abono se resta dos veces y tu parte
+  // sube sin que debas más.
+  const debtById = new Map(debts.map((debt) => [debt.id, debt]));
+  const paidToDebtAccount = new Map<number, number>();
+  for (const share of allShares) {
+    if (!share.debt_id) continue;
+    const debt = debtById.get(share.debt_id);
+    const accountId = debt?.account_id;
+    if (!accountId) continue;
+    for (const payment of share.payments ?? []) {
+      if (payment.account_id !== accountId) continue;
+      paidToDebtAccount.set(
+        share.debt_id,
+        (paidToDebtAccount.get(share.debt_id) ?? 0) + payment.amount,
+      );
+    }
+  }
+
+  const items: DebtOverviewItem[] = debts.map((debt) => {
+    const account = debt.account_id ? accountById.get(debt.account_id) : undefined;
+    const mode = debt.account_balance_mode ?? "auto";
+    const hasDebtBalance = account ? account.balance < 0 : false;
+    // La deuda queda dentro del saldo de la cuenta si:
+    // - está marcada como incluida ('account'), o
+    // - está en automático ('auto') y la cuenta tiene saldo de deuda real.
+    const insideAccount =
+      mode === "account" || (mode === "auto" && hasDebtBalance);
+    const counted = !insideAccount;
+    const accountBalance = account ? account.balance : null;
+    const difference =
+      accountBalance !== null && hasDebtBalance
+        ? Math.abs(accountBalance) - debt.currentBalance
+        : null;
+    const shares = sharesByDebt.get(debt.id) ?? [];
+    // Abonos de terceros que ya entraron a la tarjeta: reducen el saldo real.
+    const adjustedBalance = Math.max(
+      0,
+      debt.currentBalance - (paidToDebtAccount.get(debt.id) ?? 0),
+    );
+    return {
+      ...debt,
+      // El saldo de la deuda también refleja los abonos hechos a su cuenta.
+      currentBalance: adjustedBalance,
+      counted,
+      accountId: debt.account_id,
+      accountName: account?.name ?? null,
+      accountBalance,
+      difference,
+      effectiveBalance:
+        !counted && accountBalance !== null && hasDebtBalance
+          ? Math.abs(accountBalance)
+          : adjustedBalance,
+      shares,
+      thirdPartyPending: pendingOf(shares),
+      // Se resta el capital ajeno (sin intereses futuros) para que la suma de
+      // las partes tuyas cuadre exactamente con "Tu deuda".
+      myBalance: Math.max(
+        0,
+        adjustedBalance -
+          shares.reduce((sum, share) => sum + (share.principalPending ?? 0), 0),
+      ),
+    };
+  });
+
+  const accountLinks: DebtAccountLink[] = debtAccounts.map((account) => {
+    const linked = debtsByAccount.get(account.id) ?? [];
+    const state = accountCounts.get(account.id) ?? { counted: true, reason: null };
+    const shares = sharesByAccount.get(account.id) ?? [];
+    return {
+      id: account.id,
+      name: account.name,
+      type: account.type,
+      balance: account.balance,
+      debtIds: linked.map((debt) => debt.id),
+      debtNames: linked.map((debt) => debt.name),
+      counted: state.counted && account.balance < 0,
+      reason: account.balance >= 0 ? null : state.reason,
+      shares,
+      thirdPartyPending: pendingOf(shares),
+    };
+  });
+
+  const totalFromDebts = items
+    .filter((item) => item.counted)
+    .reduce((sum, item) => sum + item.currentBalance, 0);
+  const totalFromAccounts = accountLinks
+    .filter((link) => link.counted)
+    .reduce((sum, link) => sum + Math.abs(link.balance), 0);
+
+  // Solo es una alerta real cuando la deuda supera al saldo de la cuenta:
+  // si la cuenta debe más, es normal (una tarjeta agrupa varias compras).
+  const overlaps = items
+    .filter(
+      (item) =>
+        item.accountBalance !== null &&
+        item.difference !== null &&
+        item.difference < -NOISE_FLOOR_CENTS &&
+        Math.abs(item.difference) > Math.abs(item.currentBalance) * 0.05,
+    )
+    .map((item) => ({
+      accountId: item.accountId as number,
+      accountName: item.accountName ?? "",
+      accountBalance: item.accountBalance as number,
+      debtId: item.id,
+      debtName: item.name,
+      debtBalance: item.currentBalance,
+      difference: item.difference as number,
+    }));
+
+  // Solo importa cuando el efecto es distinto: 'auto' y 'account' terminan igual
+  // (la deuda vive dentro del saldo de la cuenta) mientras la cuenta tenga saldo
+  // de deuda. 'separate' es el único que suma por su propio lado.
+  const mixedLinks: DebtOverview["mixedLinks"] = [];
+  for (const account of debtAccounts) {
+    const linked = debtsByAccount.get(account.id) ?? [];
+    if (linked.length < 2) continue;
+    const inside = account.balance < 0;
+    const groups = new Set(
+      linked.map((debt) => {
+        const mode = debt.account_balance_mode ?? "auto";
+        return mode === "separate" || !inside ? "aparte" : "dentro";
+      }),
+    );
+    if (groups.size > 1) {
+      mixedLinks.push({
+        accountId: account.id,
+        accountName: account.name,
+        debtNames: linked.map((debt) => debt.name),
+      });
+    }
+  }
+
+  // Saldo de la cuenta que todavía no está detallado como deuda.
+  const accountsById = new Map(allAccounts.map((account) => [account.id, account]));
+  const unmodeled: DebtOverview["unmodeled"] = [];
+  const overSubscribed: DebtOverview["overSubscribed"] = [];
+  let unmodeledOtherTotal = 0;
+  for (const link of accountLinks) {
+    if (!link.counted) continue;
+    const linked = overviewItemsById(items, link.debtIds);
+    // Solo las que viven DENTRO de la cuenta: una deuda marcada como aparte
+    // suma por su propio lado, así que su plata no está en este saldo.
+    const inside = linked.filter((debt) => !debt.counted);
+    const debtsTotal = inside.reduce((sum, debt) => sum + debt.currentBalance, 0);
+    const remainder = Math.abs(link.balance) - debtsTotal;
+    const accountSharesPrincipal = link.shares.reduce(
+      (sum, share) => sum + (share.principalPending ?? 0),
+      0,
+    );
+    // El flag "no es mío" habla del saldo del banco, no de tus planes, así que se
+    // aplica siempre. Con planes que cubren el saldo se limita a lo sin mapear;
+    // cuando los planes lo exceden (dato mal registrado) se limita al saldo menos
+    // lo de otras personas, para no descontar la misma plata dos veces.
+    const stored = Math.max(0, accountsById.get(link.id)?.unmodeled_other ?? 0);
+    const attachable =
+      remainder > 0
+        ? remainder
+        : Math.max(0, Math.abs(link.balance) - accountSharesPrincipal);
+    const other = Math.min(stored, attachable);
+    unmodeledOtherTotal += other;
+    if (remainder > NOISE_FLOOR_CENTS) {
+      unmodeled.push({
+        accountId: link.id,
+        accountName: link.name,
+        balance: remainder,
+        debtsTotal,
+        other,
+        mine: Math.max(0, remainder - other - accountSharesPrincipal),
+      });
+    } else if (remainder < -NOISE_FLOOR_CENTS) {
+      overSubscribed.push({
+        accountId: link.id,
+        accountName: link.name,
+        plansTotal: debtsTotal,
+        balance: Math.abs(link.balance),
+        overage: -remainder,
+        // Ordenadas de la más reciente a la más antigua: la compra sin registro
+        // casi siempre es una de las primeras (el saldo inicial de la cuenta
+        // cubría todo lo anterior).
+        debtNames: [...inside]
+          .sort((a, b) => b.start_date.localeCompare(a.start_date))
+          .map((debt) => debt.name),
+      });
+    }
+  }
+
+  // Cuota + abono extra: el abono también sale del bolsillo cada mes y el
+  // calendario lo cobra por fila del cronograma (debtPaymentsInRange).
+  const totalPayment = items.reduce(
+    (sum, item) => sum + item.payment + item.extra_payment,
+    0,
+  );
+  // Lo mismo, pero solo tu fracción: las partes de terceros no salen de tu bolsillo.
+  const totalPaymentMine = items.reduce(
+    (sum, item) =>
+      sum +
+      Math.round(
+        (item.payment + item.extra_payment) * debtUserFraction(item),
+      ),
+    0,
+  );
+  const totalInterest = items.reduce((sum, item) => sum + item.remainingInterest, 0);
+  const thirdPartyTotal =
+    items.reduce((sum, item) => sum + item.thirdPartyPending, 0) +
+    accountLinks.reduce((sum, link) => sum + link.thirdPartyPending, 0);
+  const thirdPartyPrincipalTotal = allShares.reduce(
+    (sum, share) => sum + (share.principalPending ?? 0),
+    0,
+  );
+  const totalBalance = totalFromDebts + totalFromAccounts;
+  const dates = items
+    .map((item) => item.payoffDate)
+    .filter((date): date is string => Boolean(date))
+    .sort();
+
+  return {
+    totalBalance,
+    myTotal: Math.max(
+      0,
+      totalBalance - thirdPartyPrincipalTotal - unmodeledOtherTotal,
+    ),
+    thirdPartyTotal,
+    thirdPartyPrincipalTotal,
+    unmodeledOtherTotal,
+    totalFromDebts,
+    totalFromAccounts,
+    totalPayment,
+    totalPaymentMine,
+    totalInterest,
+    nextPayoff: dates.length ? dates[dates.length - 1] : null,
+    items,
+    accounts: accountLinks,
+    overlaps,
+    mixedLinks,
+    unmodeled,
+    overSubscribed,
+  };
+}
+
+function overviewItemsById(
+  items: DebtOverviewItem[],
+  ids: number[],
+): DebtOverviewItem[] {
+  return items.filter((item) => ids.includes(item.id));
+}
+
+export function getDebtSummary(asOf = todayISO()): {
+  totalBalance: number;
+  totalPayment: number;
+  totalPaymentMine: number;
+  totalInterest: number;
+  nextPayoff: string | null;
+  items: DebtWithMetrics[];
+  monthlyIncomeCoverage: number;
+  overview: DebtOverview;
+} {
+  const overview = getDebtOverview(asOf);
+  return {
+    totalBalance: overview.totalBalance,
+    totalPayment: overview.totalPayment,
+    totalPaymentMine: overview.totalPaymentMine,
+    totalInterest: overview.totalInterest,
+    nextPayoff: overview.nextPayoff,
+    items: overview.items,
+    monthlyIncomeCoverage: 0,
+    overview,
+  };
+}
+
+/**
+ * Prestaciones sociales: pagos de prima que vienen y acumulado de cesantías.
+ * shortcut: la base es el salario bruto configurado, fijo para todo el
+ * historial; si tu sueldo cambió, los años anteriores quedan subestimados.
+ */
+export function getBenefits(asOf = todayISO()) {
+  const settings = getSettings();
+  const benefits: BenefitsInput = {
+    grossMonthly: Number(settings.salary_gross || 0),
+    startDate: settings.job_start_date || null,
+  };
+  const salaryDay = Number(settings.salary_day || 0) || null;
+  const year = Number(asOf.slice(0, 4));
+  return {
+    benefits,
+    salaryDay,
+    asOf,
+    /** Próximos pagos de prima (~15 meses, para ver los dos del año que sigue). */
+    upcoming: primaEventsInRange(benefits, asOf, isoAddDays(asOf, 450), salaryDay),
+    /** Prima que se recibe en el año calendario (los dos semestres). */
+    primaYear: primaYearAmount(year, benefits),
+    previousPrimaYear: primaYearAmount(year - 1, benefits),
+    cesantias: cesantiasState(benefits, asOf),
+  };
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Family                                                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Los familiares tal como están en la tabla. Sirve para poblar `select`s sin
+ * arrastrar el motor de deudas: `getFamilyMembers` además calcula quién te debe
+ * y qué partes compartidas tienes, y eso exige la amortización de cada deuda.
+ */
+export function getFamilyMemberRefs(): FamilyMember[] {
+  return all<FamilyMember>("SELECT * FROM family_members ORDER BY name");
+}
+
+export function getFamilyMembers(): FamilyMember[] {
+  const members = getFamilyMemberRefs();
+  const entryTotals = all<{
+    member_id: number;
+    they_owe_me: number;
+    i_owe_them: number;
+  }>(
+    `SELECT member_id,
+       COALESCE(SUM(CASE WHEN direction = 'they_owe_me' THEN MAX(amount - paid_amount, 0) ELSE 0 END), 0) AS they_owe_me,
+       COALESCE(SUM(CASE WHEN direction = 'i_owe_them' THEN MAX(amount - paid_amount, 0) ELSE 0 END), 0) AS i_owe_them
+     FROM family_entries
+     WHERE status != 'settled'
+     GROUP BY member_id`,
+  );
+  const sharedPending = getSharedPendingByMember();
+  const totalsByMember = new Map(entryTotals.map((row) => [row.member_id, row]));
+
+  return members.map((member) => {
+    const totals = totalsByMember.get(member.id);
+    const theyOweMe = Number(totals?.they_owe_me ?? 0);
+    const iOweThem = Number(totals?.i_owe_them ?? 0);
+    const shared = sharedPending.get(member.id) ?? 0;
+    return {
+      ...member,
+      they_owe_me: theyOweMe,
+      i_owe_them: iOweThem,
+      shared_pending: shared,
+      net: theyOweMe + shared - iOweThem,
+    };
+  });
+}
+
+export function getFamilyEntries(memberId?: number): FamilyEntry[] {
+  const where = memberId ? "WHERE e.member_id = ?" : "";
+  return all<FamilyEntry>(
+    `SELECT e.*, m.name AS member_name, a.name AS account_name,
+            t.description AS transaction_description,
+            t.date AS transaction_date,
+            t.amount AS transaction_amount,
+            t.counted AS transaction_counted
+     FROM family_entries e
+     JOIN family_members m ON m.id = e.member_id
+     LEFT JOIN accounts a ON a.id = e.account_id
+     LEFT JOIN transactions t ON t.id = e.transaction_id
+     ${where}
+     ORDER BY e.date DESC, e.id DESC`,
+    memberId ? [memberId] : [],
+  );
+}
+
+export function getFamilySummary(): {
+  theyOweMe: number;
+  iOweThem: number;
+  sharedPending: number;
+  theyOweMeTotal: number;
+  net: number;
+  members: FamilyMember[];
+  entries: FamilyEntry[];
+  shares: DebtShare[];
+} {
+  const members = getFamilyMembers();
+  const theyOweMe = members.reduce((sum, member) => sum + (member.they_owe_me ?? 0), 0);
+  const iOweThem = members.reduce((sum, member) => sum + (member.i_owe_them ?? 0), 0);
+  const sharedPending = members.reduce((sum, member) => sum + (member.shared_pending ?? 0), 0);
+  return {
+    theyOweMe,
+    iOweThem,
+    sharedPending,
+    theyOweMeTotal: theyOweMe + sharedPending,
+    net: theyOweMe + sharedPending - iOweThem,
+    members,
+    entries: getFamilyEntries(),
+    shares: getDebtShares(),
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Recurring                                                           */
+/* ------------------------------------------------------------------ */
+
+export function getRecurringRules(): RecurringRule[] {
+  return all<RecurringRule>(
+    `SELECT r.*, a.name AS account_name, c.name AS category_name,
+            COALESCE(c.color, '#8f8a7a') AS category_color
+     FROM recurring_rules r
+     LEFT JOIN accounts a ON a.id = r.account_id
+     LEFT JOIN categories c ON c.id = r.category_id
+     ORDER BY r.active DESC, r.next_run`,
+  );
+}
+
+export function getUpcomingRecurring(month: string): RecurringRule[] {
+  const { start, end } = monthRange(month);
+  return all<RecurringRule>(
+    `SELECT r.*, a.name AS account_name, c.name AS category_name,
+            COALESCE(c.color, '#8f8a7a') AS category_color
+     FROM recurring_rules r
+     LEFT JOIN accounts a ON a.id = r.account_id
+     LEFT JOIN categories c ON c.id = r.category_id
+     WHERE r.active = 1 AND r.next_run BETWEEN ? AND ?
+       AND (r.skipped_month IS NULL OR substr(r.next_run, 1, 7) != r.skipped_month)
+     ORDER BY r.next_run`,
+    [start, end],
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Wishlist / plan de compras                                          */
+/* ------------------------------------------------------------------ */
+
+export function getWishlistItems(status?: WishlistStatus): WishlistItem[] {
+  const where = status ? "WHERE w.status = ?" : "";
+  return all<WishlistItem>(
+    `SELECT w.*, c.name AS category_name,
+            COALESCE(c.color, '#8f8a7a') AS category_color,
+            COALESCE(c.icon, 'ShoppingBag') AS category_icon,
+            a.name AS account_name, a.statement_day, a.payment_day, a.credit_limit
+     FROM wishlist_items w
+     LEFT JOIN categories c ON c.id = w.category_id
+     LEFT JOIN accounts a ON a.id = w.account_id
+     ${where}
+     ORDER BY CASE w.status WHEN 'planned' THEN 0 WHEN 'purchased' THEN 1 ELSE 2 END,
+              CASE w.priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END,
+              w.target_date IS NULL, w.target_date, w.id DESC`,
+    status ? [status] : [],
+  );
+}
+
+/**
+ * Entradas del calendario derivadas de los ajustes, calculadas UNA vez.
+ *
+ * Antes cada ruta armaba su propio bloque (cinco copias casi idénticas de
+ * "reglas + familia + deudas + salario"), así que cualquier regla nueva había
+ * que acordarse de pasarla en las cinco. Aquí se deriva una vez y `eventsFor`
+ * la usa en todas.
+ */
+function calendarSources(settings: Settings, debts: DebtWithMetrics[]) {
+  const salaryDay = Number(settings.salary_day || 0) || null;
+  const salaryDay2 = Number(settings.salary_day_2 || 0) || null;
+  const averages = getMonthlyAverages(3);
+  const configuredIncome = Number(settings.monthly_income || 0);
+  const monthlyIncome = configuredIncome > 0 ? configuredIncome : averages.income;
+  return {
+    salaryDay,
+    salaryDay2,
+    monthlyIncome,
+    monthlyExpenses: averages.expenses,
+    recurring: calendarRulesFor(
+      getRecurringRules().filter((rule) => rule.active),
+      salaryDay,
+    ),
+    debts,
+    family: getFamilyEntries()
+      .filter((entry) => entry.direction === "i_owe_them" && entry.status !== "settled")
+      .map((entry) => ({
+        id: entry.id,
+        member_name: entry.member_name ?? "familiar",
+        amount: Math.max(0, entry.amount - entry.paid_amount),
+        due_date: entry.due_date,
+      })),
+    /** Prima: base = salario ordinario bruto, día de pago = día de la nómina. */
+    benefits: {
+      grossMonthly: Number(settings.salary_gross || 0),
+      startDate: settings.job_start_date || null,
+    } satisfies BenefitsInput,
+  };
+}
+
+/** Tarjetas con su saldo, para el aviso de cupo del calendario. */
+function cardLikes() {
+  return getAccounts()
+    .filter((account) => account.type === "credit_card")
+    .map((card) => ({
+      id: card.id,
+      name: card.name,
+      statement_day: card.statement_day,
+      payment_day: card.payment_day,
+      credit_limit: card.credit_limit,
+      balance: card.balance,
+    }));
+}
+
+/** Eventos de un rango, con las mismas reglas para toda la app (prima incluida). */
+function eventsFor(
+  sources: ReturnType<typeof calendarSources>,
+  input: {
+    from: string;
+    to: string;
+    /** Plan y tarjetas de la request, traídos una vez y reutilizados por cada rango. */
+    plan?: { wishlist: WishlistItem[]; cards: ReturnType<typeof cardLikes> };
+  },
+): CalendarEvent[] {
+  return buildCalendarEvents({
+    from: input.from,
+    to: input.to,
+    salaryDay: sources.salaryDay,
+    salaryDay2: sources.salaryDay2,
+    monthlyIncome: sources.monthlyIncome,
+    recurring: sources.recurring,
+    debts: sources.debts,
+    family: sources.family,
+    prima: primaEventsInRange(sources.benefits, input.from, input.to, sources.salaryDay),
+    ...(input.plan ? { wishlist: input.plan.wishlist, cards: input.plan.cards } : {}),
+  });
+}
+
+function isSalaryRule(rule: RecurringRule): boolean {
+  if (rule.type !== "income") return false;
+  if (rule.category_name === "Salario") return true;
+  return /salario|sueldo|n[oó]mina/i.test(rule.name);
+}
+
+/** Evita contar dos veces el salario si también existe como recurrente. */
+function calendarRulesFor(rules: RecurringRule[], salaryDay: number | null): RecurringRule[] {
+  if (!salaryDay) return rules;
+  return rules.filter((rule) => !isSalaryRule(rule));
+}
+
+export type PlanningContext = {
+  today: string;
+  liquid: number;
+  monthlyIncome: number;
+  monthlyExpenses: number;
+  debtPayments: number;
+  totalDebt: number;
+  maxDebtRate: number;
+  emergencyMonths: number;
+  nextSalaryDate: string | null;
+  nextSalaryAfterToday: string | null;
+  daysToSalary: number | null;
+  pendingUntilSalary: number;
+  /** Salidas concretas que forman `pendingUntilSalary` (con fecha). */
+  pendingEvents: CalendarEvent[];
+  /** Flujo de caja futuro (~9 meses) para proyectar saldos a una fecha. */
+  cashflow: CashflowEvent[];
+  freeThisMonth: number;
+  availableNow: number;
+  salaryDay: number | null;
+  salaryDay2: number | null;
+  plannedTotal: number;
+  plannedCount: number;
+};
+
+export function getPlanningContext(): PlanningContext {
+  const settings = getSettings();
+  const today = todayISO();
+  const liquid = getLiquidBalance();
+  const debt = getDebtSummary();
+  const sources = calendarSources(settings, debt.items);
+  const { monthlyIncome, monthlyExpenses, salaryDay, salaryDay2 } = sources;
+  // Solo tu parte de las cuotas: las asignadas a otras personas no salen de tu bolsillo.
+  const debtPayments = debt.totalPaymentMine;
+  const maxDebtRate = debt.items.reduce(
+    (max, item) => Math.max(max, item.annual_rate_ea),
+    0,
+  );
+  const nextSalary = nextSalaryDate(today, salaryDay, salaryDay2);
+  const nextSalaryAfter = nextSalaryDate(isoAddDays(today, 1), salaryDay, salaryDay2);
+
+  const from = isoAddDays(today, 1);
+  const to = nextSalaryAfter ?? isoAddDays(today, 45);
+  const events = eventsFor(sources, { from, to });
+  // Flujo de caja a ~9 meses para proyectar el saldo a una fecha de pago.
+  const cashflowEvents = eventsFor(sources, { from, to: isoAddDays(today, 270) });
+  const cashflow: CashflowEvent[] = cashflowEvents
+    .filter((event) => !event.informational && event.amount !== 0)
+    .map((event) => ({
+      id: event.id,
+      date: event.date,
+      amount: event.amount,
+      label: event.label,
+    }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const pendingEvents = events.filter(
+    (event) => !event.informational && event.amount < 0,
+  );
+  const pendingUntilSalary = pendingEvents.reduce(
+    (sum, event) => sum + Math.abs(event.amount),
+    0,
+  );
+  const freeThisMonth = monthlyIncome - monthlyExpenses - debtPayments;
+  const wishlist = getWishlistItems();
+  const planned = wishlist.filter((item) => item.status === "planned");
+
+  return {
+    today,
+    liquid,
+    monthlyIncome,
+    monthlyExpenses,
+    debtPayments,
+    // Solo tu deuda: las partes de otras personas no cuentan para tu endeudamiento.
+    totalDebt: debt.overview.myTotal,
+    maxDebtRate,
+    emergencyMonths: Number(settings.emergency_months || 3),
+    nextSalaryDate: nextSalary,
+    nextSalaryAfterToday: nextSalaryAfter,
+    daysToSalary: nextSalary ? daysUntil(nextSalary) : null,
+    pendingUntilSalary,
+    pendingEvents,
+    cashflow,
+    freeThisMonth,
+    availableNow: liquid - pendingUntilSalary,
+    salaryDay,
+    salaryDay2,
+    plannedTotal: planned.reduce((sum, item) => sum + item.amount, 0),
+    plannedCount: planned.length,
+  };
+}
+
+export function getCalendarData(month: string) {
+  const planning = getPlanningContext();
+  const { start, end } = monthRange(month);
+  const debt = getDebtSummary();
+  const sources = calendarSources(getSettings(), debt.items);
+
+  const plan = { wishlist: getWishlistItems("planned"), cards: cardLikes() };
+  const events = eventsFor(sources, { from: start, to: end, plan });
+
+  const flow = flowRange(planning.today);
+  const flowEvents = eventsFor(sources, { from: flow.from, to: flow.to, plan });
+  const timeline = buildCalendarTimeline({
+    from: flow.from,
+    to: flow.to,
+    startBalance: planning.liquid,
+    events: flowEvents,
+    nextSalaryDate: nextSalaryDate(flow.from, planning.salaryDay, planning.salaryDay2),
+  });
+
+  return {
+    month,
+    monthName: monthLabel(month),
+    monthStart: start,
+    monthEnd: end,
+    events,
+    timeline,
+    planning,
+    cards: plan.cards,
+  };
+}
+
+export function getUpcomingEvents(days = 35) {
+  const today = todayISO();
+  const sources = calendarSources(getSettings(), getDebtSummary().items);
+  return eventsFor(sources, {
+    from: isoAddDays(today, 1),
+    to: isoAddDays(today, days),
+    plan: { wishlist: getWishlistItems("planned"), cards: cardLikes() },
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Dashboard aggregate                                                 */
+/* ------------------------------------------------------------------ */
+
+export function getDashboardData(month: string) {
+  const accounts = getAccounts();
+  const liquid = accounts
+    .filter((account) => ["cash", "bank", "savings"].includes(account.type))
+    .reduce((sum, account) => sum + account.balance, 0);
+  const debtAccounts = accounts
+    .filter((account) => ["credit_card", "loan"].includes(account.type))
+    .reduce((sum, account) => sum + Math.min(0, account.balance), 0);
+  const summary = getMonthSummary(month);
+  const cashflow = getCashflow(6, month);
+  const categories = getCategorySpending(month);
+  const budgets = getBudgets(month);
+  const budgetTotals = getBudgetTotals(month);
+  const debt = getDebtSummary();
+  const family = getFamilySummary();
+  const upcoming = getUpcomingRecurring(month);
+  const averages = getMonthlyAverages(3);
+  const settings = getSettings();
+  const planning = getPlanningContext();
+  const upcomingEvents = getUpcomingEvents(35);
+  const wishlist = getWishlistItems("planned");
+
+  return {
+    month,
+    monthName: monthLabel(month),
+    accounts,
+    liquid,
+    debtAccounts,
+    summary,
+    cashflow,
+    categories,
+    budgets,
+    budgetTotals,
+    debt,
+    family,
+    upcoming,
+    averages,
+    settings,
+    planning,
+    upcomingEvents,
+    wishlist,
+    projectionMonths: nextMonths(7, month),
+  };
+}

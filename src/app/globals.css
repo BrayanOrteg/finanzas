@@ -1,0 +1,276 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Tema "Resident Evil": negro industrial, rojo sangre, verde hierba,
+ * amarillo de peligro y tipografía de máquina de escribir.
+ */
+@theme inline {
+  --font-sans: var(--font-body-loaded), ui-sans-serif, system-ui, -apple-system, "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: var(--font-mono-loaded), ui-monospace, SFMono-Regular, "SF Mono", Menlo,
+    Consolas, monospace;
+  --font-display: var(--font-display-loaded), "Courier New", Courier, monospace;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-elevated: var(--card-elevated);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-positive: var(--positive);
+  --color-negative: var(--negative);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
+  --color-ring: var(--ring);
+  --color-paper: var(--paper);
+  --color-ink: var(--ink);
+}
+
+:root {
+  /* Paleta Resident Evil */
+  --bone: #d8d3c5;
+  --ash: #12130f;
+  --coal: #0a0a0a;
+  --blood: #a51e24;
+  --blood-bright: #c1272d;
+  --herb: #7a9b43;
+  --hazard: #c9a13b;
+  --teal: #3e7d70;
+  --rust: #6e2a24;
+
+  /* Tokens del tema */
+  --background: #0a0a0a;
+  --foreground: #d8d3c5;
+  --card: #12130f;
+  --card-elevated: #171914;
+  --muted: #1b1d16;
+  --muted-foreground: #8f8a7a;
+  --border: #2c2e24;
+  --border-strong: #4a4c3a;
+  --primary: #a51e24;
+  --primary-foreground: #f0e8d4;
+  --positive: #7a9b43;
+  --negative: #c1272d;
+  --warning: #c9a13b;
+  --info: #4f8f81;
+  --ring: rgba(193, 39, 45, 0.5);
+  --paper: #0a0a0a;
+  --ink: #d8d3c5;
+}
+
+* {
+  border-color: var(--border);
+}
+
+html {
+  color-scheme: dark;
+  scroll-behavior: smooth;
+  /* Evita que iOS agrande el texto por su cuenta (zoom inconsistente). */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* iOS enfoca los inputs con letra menor a 16px haciendo zoom automático y
+   luego no lo devuelve. En pantallas chicas forzamos 16px en los campos. */
+@media (max-width: 640px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+body {
+  background-color: var(--background);
+  background-image:
+    radial-gradient(1000px 520px at 85% -10%, rgba(165, 30, 36, 0.16), transparent 60%),
+    radial-gradient(800px 460px at 0% 100%, rgba(122, 155, 67, 0.07), transparent 55%),
+    repeating-linear-gradient(
+      0deg,
+      rgba(255, 255, 255, 0.015) 0 1px,
+      transparent 1px 3px
+    ),
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23n)' opacity='0.14'/%3E%3C/svg%3E");
+  background-attachment: fixed;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: rgba(165, 30, 36, 0.45);
+  color: var(--foreground);
+}
+
+/* Scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(165, 30, 36, 0.4) transparent;
+}
+*::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgba(165, 30, 36, 0.45);
+  border-radius: 0;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Alineación numérica */
+.tabular {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+/* ---------- Utilidades RE ---------- */
+
+/* Etiqueta técnica: máquina de escribir, mayúsculas, espaciada */
+.tv-label {
+  font-family: var(--font-display);
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+}
+
+/* Titulares tipo máquina de escribir */
+.tv-display {
+  font-family: var(--font-display);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+/* Sello */
+.tv-stamp {
+  font-family: var(--font-display);
+  text-transform: uppercase;
+  letter-spacing: 0.18em;
+  border: 2px solid currentColor;
+  border-radius: 2px;
+  padding: 0.3rem 0.55rem;
+  opacity: 0.9;
+}
+
+/* Franjas de peligro */
+.tv-stripes {
+  background-image: repeating-linear-gradient(
+    45deg,
+    var(--hazard) 0 7px,
+    #0a0a0a 7px 14px
+  );
+}
+
+/* Línea de formulario */
+.tv-rule {
+  height: 1px;
+  background: var(--border-strong);
+  opacity: 0.4;
+}
+
+/* Sombra de panel */
+.tv-paper-shadow {
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.03) inset,
+    0 12px 28px -20px rgba(0, 0, 0, 0.9);
+}
+
+/* Entrada suave */
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.animate-fade-up {
+  animation: fade-up 0.35s ease both;
+}
+
+@keyframes shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes content-in {
+  from {
+    opacity: 0;
+    scale: 0.98;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+.dialog-overlay[data-state="open"] {
+  animation: overlay-in 0.18s ease both;
+}
+.dialog-content[data-state="open"] {
+  animation: content-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Checkboxes con el estilo del tema (los nativos salían claros) */
+input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 2px;
+  background-color: #0e0f0c;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+input[type="checkbox"]:hover {
+  border-color: var(--primary);
+}
+input[type="checkbox"]:checked {
+  background-color: var(--primary);
+  border-color: var(--primary);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23f0e8d4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-size: 80%;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* Icono nativo del input de fecha (tema oscuro) */
+input[type="date"]::-webkit-calendar-picker-indicator {
+  filter: invert(0.7);
+  cursor: pointer;
+}
+
+/* Sin flechas en inputs numéricos */
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+}

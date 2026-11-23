@@ -1,0 +1,26 @@
+# Dependencias y artefactos de build
+node_modules/
+.next/
+out/
+build/
+*.tsbuildinfo
+next-env.d.ts
+
+# Datos del usuario: aquí vive SU PLATA. Nada de esto se publica.
+# Se ignora el directorio entero (no por extensión) para que un archivo
+# nuevo —por ejemplo el respaldo temporal data/*.db.backup— no pueda colarse.
+data/
+
+# Secretos locales (token de Telegram, ruta alternativa de la base)
+.env
+.env.local
+.env*.local
+
+# Runtime del script de control (finanzas.sh): logs y PID
+run/
+
+# Documento de trabajo local (decisiones del repo, no parte del proyecto)
+concepts_brief.md
+
+# Sistema operativo
+.DS_Store

@@ -1,0 +1,127 @@
+import {
+  addDays,
+  addMonths,
+  addWeeks,
+  addYears,
+  differenceInCalendarDays,
+  endOfMonth,
+  format,
+  parseISO,
+  startOfMonth,
+} from "date-fns";
+import { es } from "date-fns/locale";
+
+export function todayISO(): string {
+  return format(new Date(), "yyyy-MM-dd");
+}
+
+export function nowMonthKey(): string {
+  return format(new Date(), "yyyy-MM");
+}
+
+export function monthKeyFromDate(date: Date | string): string {
+  const value = typeof date === "string" ? parseISO(date) : date;
+  return format(value, "yyyy-MM");
+}
+
+export function monthLabel(month: string, short = false): string {
+  const date = parseISO(`${month}-01`);
+  const label = format(date, short ? "MMM yyyy" : "MMMM yyyy", { locale: es });
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+export function monthShortLabel(month: string): string {
+  const date = parseISO(`${month}-01`);
+  return format(date, "MMM", { locale: es }).replace(".", "");
+}
+
+export function monthRange(month: string): { start: string; end: string } {
+  const date = parseISO(`${month}-01`);
+  return {
+    start: format(startOfMonth(date), "yyyy-MM-dd"),
+    end: format(endOfMonth(date), "yyyy-MM-dd"),
+  };
+}
+
+export function addMonthsToKey(month: string, amount: number): string {
+  return format(addMonths(parseISO(`${month}-01`), amount), "yyyy-MM");
+}
+
+export function monthsBetween(start: string, end: string): number {
+  const a = parseISO(`${start}-01`);
+  const b = parseISO(`${end}-01`);
+  return (b.getFullYear() - a.getFullYear()) * 12 + (b.getMonth() - a.getMonth());
+}
+
+export function lastMonths(count: number, from = nowMonthKey()): string[] {
+  return Array.from({ length: count }, (_, index) =>
+    addMonthsToKey(from, index - (count - 1)),
+  );
+}
+
+export function nextMonths(count: number, from = nowMonthKey()): string[] {
+  return Array.from({ length: count }, (_, index) => addMonthsToKey(from, index));
+}
+
+export function formatDate(iso: string, pattern = "d MMM yyyy"): string {
+  if (!iso) return "—";
+  const date = parseISO(iso.length === 10 ? iso : iso.slice(0, 10));
+  if (Number.isNaN(date.getTime())) return iso;
+  return format(date, pattern, { locale: es });
+}
+
+export function formatDateShort(iso: string): string {
+  return formatDate(iso, "d MMM");
+}
+
+export function daysUntil(iso: string, from = new Date()): number {
+  return differenceInCalendarDays(parseISO(iso), from);
+}
+
+export function addMonthsISO(iso: string, amount: number): string {
+  return format(addMonths(parseISO(iso), amount), "yyyy-MM-dd");
+}
+
+export function addFrequency(
+  iso: string,
+  frequency: "weekly" | "biweekly" | "monthly" | "yearly",
+  interval = 1,
+): string {
+  const date = parseISO(iso);
+  switch (frequency) {
+    case "weekly":
+      return format(addWeeks(date, interval), "yyyy-MM-dd");
+    case "biweekly":
+      return format(addWeeks(date, interval * 2), "yyyy-MM-dd");
+    case "yearly":
+      return format(addYears(date, interval), "yyyy-MM-dd");
+    case "monthly":
+    default:
+      return format(addMonths(date, interval), "yyyy-MM-dd");
+  }
+}
+
+export function clampDayOfMonth(iso: string, day: number | null): string {
+  if (!day) return iso;
+  const date = parseISO(iso);
+  const lastDay = endOfMonth(date).getDate();
+  const safeDay = Math.min(Math.max(day, 1), lastDay);
+  return format(new Date(date.getFullYear(), date.getMonth(), safeDay), "yyyy-MM-dd");
+}
+
+export function isoAddDays(iso: string, days: number): string {
+  return format(addDays(parseISO(iso), days), "yyyy-MM-dd");
+}
+
+export function isSameMonth(iso: string, month: string): boolean {
+  return iso.slice(0, 7) === month;
+}
+
+export function humanMonthDiff(months: number): string {
+  if (months <= 0) return "0 meses";
+  const years = Math.floor(months / 12);
+  const rest = months % 12;
+  if (years === 0) return `${rest} ${rest === 1 ? "mes" : "meses"}`;
+  if (rest === 0) return `${years} ${years === 1 ? "año" : "años"}`;
+  return `${years} ${years === 1 ? "año" : "años"} y ${rest} ${rest === 1 ? "mes" : "meses"}`;
+}

@@ -1,0 +1,215 @@
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+const DB_PATH =
+  process.env.FINANZAS_DB ?? path.join(process.cwd(), "data", "finanzas.db");
+
+type GlobalWithDb = typeof globalThis & {
+  __finanzasDb?: DatabaseSync;
+};
+
+const globalWithDb = globalThis as GlobalWithDb;
+
+function createConnection(): DatabaseSync {
+  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+  const database = new DatabaseSync(DB_PATH);
+  // Los pragmas van FUERA de la transacción: journal_mode no cambia el modo si
+  // se ejecuta dentro de una.
+  database.exec("PRAGMA journal_mode = WAL;");
+  database.exec("PRAGMA foreign_keys = ON;");
+  database.exec("PRAGMA busy_timeout = 5000;");
+  database.exec("PRAGMA synchronous = NORMAL;");
+
+  const schemaPath = path.join(process.cwd(), "src", "db", "schema.sql");
+  const schema = fs.readFileSync(schemaPath, "utf8");
+
+  // Armar la base (esquema + migraciones + datos por defecto) en UNA
+  // transacción inmediata. `pnpm build` abre 15 workers y cada uno ejecuta esto
+  // al importar el módulo: con un `BEGIN` diferido, el primero que lee y luego
+  // escribe pierde contra el lock de otro proceso y la compilación muere con un
+  // error ilegible. Inmediata + busy_timeout es reintentable.
+  database.exec("BEGIN IMMEDIATE");
+  try {
+    database.exec(schema);
+    migrate(database);
+    seedDefaults(database);
+    database.exec("COMMIT");
+  } catch (error) {
+    try {
+      database.exec("ROLLBACK");
+    } catch {
+      // Si el fallo fue el COMMIT, ya no hay transacción que deshacer.
+    }
+    throw error;
+  }
+  return database;
+}
+
+/** Agrega columnas nuevas a bases de datos que ya existían. */
+function migrate(database: DatabaseSync) {
+  const additions: Array<[table: string, column: string, definition: string]> = [
+    ["accounts", "unmodeled_other", "INTEGER NOT NULL DEFAULT 0"],
+    ["recurring_rules", "skipped_month", "TEXT"],
+    ["debts", "payment_day", "INTEGER"],
+    ["debts", "first_payment_date", "TEXT"],
+    ["debts", "account_balance_mode", "TEXT NOT NULL DEFAULT 'auto'"],
+    ["wishlist_items", "payment_method", "TEXT NOT NULL DEFAULT 'cash'"],
+    ["wishlist_items", "installments", "INTEGER NOT NULL DEFAULT 1"],
+    ["transactions", "counted", "INTEGER NOT NULL DEFAULT 1"],
+    ["transactions", "origin", "TEXT NOT NULL DEFAULT 'app'"],
+    ["family_entries", "account_id", "INTEGER REFERENCES accounts(id) ON DELETE SET NULL"],
+    ["family_entries", "transaction_id", "INTEGER REFERENCES transactions(id) ON DELETE SET NULL"],
+    ["family_entries", "counted_in_account", "INTEGER NOT NULL DEFAULT 0"],
+    ["wishlist_items", "purchased_debt_id", "INTEGER REFERENCES debts(id) ON DELETE SET NULL"],
+  ];
+
+  for (const [table, column, definition] of additions) {
+    const columns = database
+      .prepare(`PRAGMA table_info(${table})`)
+      .all() as unknown as Array<{ name: string }>;
+    if (!columns.some((item) => item.name === column)) {
+      database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
+  }
+
+  // Columna de una versión previa, reemplazada por account_balance_mode.
+  const debtColumns = database
+    .prepare("PRAGMA table_info(debts)")
+    .all() as unknown as Array<{ name: string }>;
+  if (debtColumns.some((item) => item.name === "included_in_account")) {
+    database.exec("ALTER TABLE debts DROP COLUMN included_in_account");
+  }
+}
+
+const DEFAULT_CATEGORIES: Array<{
+  name: string;
+  kind: "income" | "expense";
+  color: string;
+  icon: string;
+}> = [
+  { name: "Salario", kind: "income", color: "#34d399", icon: "Briefcase" },
+  { name: "Honorarios", kind: "income", color: "#22d3ee", icon: "Laptop" },
+  { name: "Arriendos", kind: "income", color: "#a3e635", icon: "Home" },
+  { name: "Rendimientos", kind: "income", color: "#2dd4bf", icon: "TrendingUp" },
+  { name: "Otros ingresos", kind: "income", color: "#94a3b8", icon: "CircleEllipsis" },
+  { name: "Vivienda", kind: "expense", color: "#f97316", icon: "Home" },
+  { name: "Servicios", kind: "expense", color: "#f59e0b", icon: "Zap" },
+  { name: "Mercado", kind: "expense", color: "#84cc16", icon: "ShoppingBasket" },
+  { name: "Restaurantes", kind: "expense", color: "#fb923c", icon: "UtensilsCrossed" },
+  { name: "Transporte", kind: "expense", color: "#38bdf8", icon: "Car" },
+  { name: "Salud", kind: "expense", color: "#f472b6", icon: "HeartPulse" },
+  { name: "Educación", kind: "expense", color: "#818cf8", icon: "GraduationCap" },
+  { name: "Ocio", kind: "expense", color: "#c084fc", icon: "Gamepad2" },
+  { name: "Suscripciones", kind: "expense", color: "#e879f9", icon: "Repeat" },
+  { name: "Compras", kind: "expense", color: "#f43f5e", icon: "ShoppingBag" },
+  { name: "Familia", kind: "expense", color: "#fbbf24", icon: "Users" },
+  { name: "Deudas", kind: "expense", color: "#ef4444", icon: "CreditCard" },
+  { name: "Mascotas", kind: "expense", color: "#2dd4bf", icon: "PawPrint" },
+  { name: "Otros", kind: "expense", color: "#94a3b8", icon: "CircleEllipsis" },
+];
+
+function seedDefaults(database: DatabaseSync) {
+  const defaults: Record<string, string> = {
+    profile_name: "",
+    currency: "COP",
+    locale: "es-CO",
+    monthly_income: "0",
+    dti_limit: "30",
+    emergency_months: "3",
+    // Fechas de nómina: día principal y segundo pago opcional (quincenal).
+    salary_day: "30",
+    salary_day_2: "",
+    // Sueldo y aportes (montos en centavos, porcentajes como texto).
+    salary_gross: "0",
+    salary_health_pct: "4",
+    salary_pension_pct: "4",
+    salary_solidarity_pct: "auto",
+    salary_other_deductions: "0",
+    salary_extra_annual: "0",
+    job_start_date: "",
+    // Renta (año gravable 2026): UVT $52.374 y SMMLV $1.750.905.
+    tax_uvt: "5237400",
+    tax_smmlv: "175090500",
+    tax_income_uvt: "1400",
+    tax_assets_uvt: "4500",
+    tax_consumption_uvt: "1400",
+    tax_other_assets: "0",
+    tax_deductions: "0",
+    tax_salary_growth: "5",
+    tax_uvt_growth: "5",
+    api_token: randomBytes(24).toString("hex"),
+    telegram_chat_id: "",
+    onboarded: "0",
+  };
+
+  const insertSetting = database.prepare(
+    "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+  );
+  for (const [key, value] of Object.entries(defaults)) {
+    insertSetting.run(key, value);
+  }
+
+  const count = database
+    .prepare("SELECT COUNT(*) AS n FROM categories")
+    .get() as { n: number };
+
+  if (Number(count.n) === 0) {
+    const insertCategory = database.prepare(
+      "INSERT OR IGNORE INTO categories (name, kind, color, icon) VALUES (?, ?, ?, ?)",
+    );
+    for (const category of DEFAULT_CATEGORIES) {
+      insertCategory.run(category.name, category.kind, category.color, category.icon);
+    }
+  }
+}
+
+export const db: DatabaseSync =
+  globalWithDb.__finanzasDb ?? (globalWithDb.__finanzasDb = createConnection());
+
+/**
+ * Transacción sobre la conexión compartida.
+ * - `IMMEDIATE`: toma el lock de escritura al empezar. Con un `BEGIN` normal,
+ *   si otro proceso (el bot) comenta mientras tú lees, la transacción se
+ *   invalida de golpe y `busy_timeout` no alcanza a reintentar.
+ * - Reentrante: un `BEGIN` anidado lanza, y el `ROLLBACK` del llamador interno
+ *   tiraría los writes ya exitosos del llamador externo.
+ * - El `ROLLBACK` fallido no tapa el error original, y el contador se limpia
+ *   siempre: si se desincroniza, la transacción queda abierta en la conexión
+ *   compartida y toda petición posterior leería dentro de ese snapshot.
+ */
+let txDepth = 0;
+
+export function tx<T>(fn: () => T): T {
+  if (txDepth > 0) {
+    txDepth += 1;
+    try {
+      return fn();
+    } finally {
+      txDepth -= 1;
+    }
+  }
+  db.exec("BEGIN IMMEDIATE");
+  txDepth = 1;
+  try {
+    const result = fn();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // El fallo vino del COMMIT: ya no hay transacción que deshacer.
+    }
+    throw error;
+  } finally {
+    txDepth = 0;
+  }
+}
+
+export function lastId(result: { lastInsertRowid: number | bigint }): number {
+  return Number(result.lastInsertRowid);
+}
+
+export { DB_PATH };

@@ -1,0 +1,8 @@
+# esbuild (que usa tsx) trae un script de instalación. pnpm lo bloquea por
+# defecto desde la v10 y `pnpm install` devuelve código 1 con la única salida
+# siendo un comando interactivo: una instalación limpia se veía como un fallo.
+# `allowBuilds` es la clave de pnpm 12+; `onlyBuiltDependencies` en package.json
+# es la de pnpm 10 y 11. Las dos conviven: quien tenga cualquier pnpm moderno
+# instala sin fricción.
+allowBuilds:
+  esbuild: true

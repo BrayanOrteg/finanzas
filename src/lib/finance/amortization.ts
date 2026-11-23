@@ -1,0 +1,173 @@
+import { addMonthsISO, clampDayOfMonth, todayISO } from "./dates";
+
+export type AmortizationInput = {
+  principal: number; // centavos
+  annualRateEa: number; // porcentaje, ej. 24.5
+  termMonths: number;
+  monthlyPayment?: number | null;
+  extraPayment?: number;
+  startDate?: string;
+  /** Día del mes en que cae la cuota (si no se conoce la primera fecha). */
+  paymentDay?: number | null;
+  /**
+   * Primera fecha de pago ya calculada (por ejemplo el ciclo de una tarjeta:
+   * compra → corte → pago). Si viene, manda sobre `paymentDay`.
+   */
+  firstPaymentDate?: string | null;
+};
+
+/** Primer día `day` estrictamente posterior a `iso`. */
+function nextMonthlyDate(iso: string, day: number): string {
+  const candidate = clampDayOfMonth(iso, day);
+  if (candidate > iso) return candidate;
+  return clampDayOfMonth(addMonthsISO(iso, 1), day);
+}
+
+export type AmortizationRow = {
+  n: number;
+  date: string;
+  payment: number;
+  interest: number;
+  principal: number;
+  extra: number;
+  balance: number;
+};
+
+export type AmortizationResult = {
+  rows: AmortizationRow[];
+  monthlyPayment: number;
+  standardPayment: number;
+  totalInterest: number;
+  totalPaid: number;
+  months: number;
+  payoffDate: string | null;
+  warning: string | null;
+};
+
+/** Tasa efectiva anual (EA %) a tasa mensual equivalente. */
+export function eaToMonthlyRate(annualRateEa: number): number {
+  if (!Number.isFinite(annualRateEa) || annualRateEa <= 0) return 0;
+  return Math.pow(1 + annualRateEa / 100, 1 / 12) - 1;
+}
+
+/** Cuota fija de un crédito (sistema francés). */
+export function standardPayment(
+  principal: number,
+  annualRateEa: number,
+  termMonths: number,
+): number {
+  if (principal <= 0) return 0;
+  const months = Math.max(1, Math.round(termMonths));
+  const i = eaToMonthlyRate(annualRateEa);
+  if (i === 0) return Math.ceil(principal / months);
+  return Math.ceil((principal * i) / (1 - Math.pow(1 + i, -months)));
+}
+
+export function buildSchedule(input: AmortizationInput): AmortizationResult {
+  const principal = Math.max(0, Math.round(input.principal));
+  const startDate = input.startDate ?? todayISO();
+  const standard = standardPayment(principal, input.annualRateEa, input.termMonths);
+  const configured = input.monthlyPayment && input.monthlyPayment > 0 ? input.monthlyPayment : standard;
+  const payment = Math.max(1, Math.round(configured));
+  const extraPayment = Math.max(0, Math.round(input.extraPayment ?? 0));
+  const i = eaToMonthlyRate(input.annualRateEa);
+
+  // Fecha de la primera cuota: la del ciclo de tarjeta si viene, si no el
+  // primer día de pago posterior al inicio, si no un mes después.
+  const firstPaymentDate =
+    input.firstPaymentDate ??
+    (input.paymentDay
+      ? nextMonthlyDate(startDate, input.paymentDay)
+      : addMonthsISO(startDate, 1));
+  const paymentDay = input.firstPaymentDate
+    ? Number(input.firstPaymentDate.slice(8, 10))
+    : (input.paymentDay ?? Number(firstPaymentDate.slice(8, 10)));
+
+  const rows: AmortizationRow[] = [];
+  let balance = principal;
+  let totalInterest = 0;
+  let totalPaid = 0;
+  let warning: string | null = null;
+
+  if (principal === 0) {
+    return {
+      rows: [],
+      monthlyPayment: payment,
+      standardPayment: standard,
+      totalInterest: 0,
+      totalPaid: 0,
+      months: 0,
+      payoffDate: null,
+      warning: null,
+    };
+  }
+
+  for (let n = 1; n <= 720 && balance > 0; n += 1) {
+    const interest = Math.round(balance * i);
+    let principalPart = payment - interest;
+
+    if (principalPart <= 0) {
+      warning =
+        "La cuota no cubre los intereses: con este pago la deuda nunca termina. Aumenta la cuota o reduce la tasa.";
+      break;
+    }
+
+    if (principalPart > balance) principalPart = balance;
+    const extra = Math.min(extraPayment, Math.max(0, balance - principalPart));
+    const cashPayment = principalPart + interest + extra;
+
+    balance = balance - principalPart - extra;
+    totalInterest += interest;
+    totalPaid += cashPayment;
+
+    rows.push({
+      n,
+      date: clampDayOfMonth(addMonthsISO(firstPaymentDate, n - 1), paymentDay),
+      payment: cashPayment,
+      interest,
+      principal: principalPart,
+      extra,
+      balance,
+    });
+
+    if (n === 720 && balance > 0) {
+      warning = "El plazo supera 60 años con la cuota actual. Revisa los datos.";
+    }
+  }
+
+  return {
+    rows,
+    monthlyPayment: payment,
+    standardPayment: standard,
+    totalInterest,
+    totalPaid,
+    months: rows.length,
+    payoffDate: rows.length ? rows[rows.length - 1].date : null,
+    warning,
+  };
+}
+
+export function currentBalanceFromSchedule(
+  schedule: AmortizationResult,
+  asOf = todayISO(),
+  initialPrincipal = 0,
+): number {
+  // Sin cronograma puede ser capital 0 o una cuota que no cubre intereses.
+  // En el segundo caso el saldo sigue siendo el capital inicial.
+  if (!schedule.rows.length) return Math.max(0, initialPrincipal);
+  let balance = schedule.rows[0].balance + schedule.rows[0].principal + schedule.rows[0].extra;
+  for (const row of schedule.rows) {
+    if (row.date <= asOf) balance = row.balance;
+    else break;
+  }
+  return Math.max(0, balance);
+}
+
+export function elapsedMonths(startDate: string, asOf = todayISO()): number {
+  const start = new Date(`${startDate}T00:00:00`);
+  const end = new Date(`${asOf}T00:00:00`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return 0;
+  const months =
+    (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth());
+  return Math.max(0, months + (end.getDate() >= start.getDate() ? 0 : -1));
+}
