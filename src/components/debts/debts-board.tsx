@@ -400,16 +400,55 @@ export function DebtsBoard({
                 </span>
                 .
               </p>
-              <p className="mt-1">
-                Una de estas deudas está planeada sobre la tarjeta pero su compra no entró en el
-                saldo de la tarjeta. Empieza por las más recientes:{" "}
-                <span className="text-foreground">{item.debtNames.slice(0, 3).join(", ")}</span>
-                {item.debtNames.length > 3 ? (
-                  <span className="text-muted-foreground"> y {item.debtNames.length - 3} más</span>
-                ) : null}
-                . O registras ese gasto en la cuenta (Movimientos → gasto en {item.accountName}),
-                o en <em>Editar deuda → Cómo se cuenta</em> la marcas como deuda aparte.
-              </p>
+              {item.suspects.length > 0 ? (
+                <div className="mt-2 rounded-lg border border-negative/30 bg-negative/5 p-2">
+                  <p className="text-[10px] font-medium text-foreground">
+                    La diferencia está aquí: estas deudas nacieron de una compra del plan y su plan
+                    de pagos es más grande que el gasto que se registró.
+                  </p>
+                  {item.suspects.map((suspect) => (
+                    <div
+                      key={suspect.name}
+                      className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 text-[10px]"
+                    >
+                      <span className="min-w-0 font-medium text-foreground">{suspect.name}</span>
+                      <span className="flex flex-wrap items-center gap-x-1.5 text-right">
+                        <span className="text-muted-foreground">
+                          gasto {formatMoney(suspect.spent)}
+                        </span>
+                        <span className="text-muted-foreground">·</span>
+                        <span className="text-muted-foreground">
+                          planea {formatMoney(suspect.plan)}
+                        </span>
+                        <span className="tabular font-medium text-negative">
+                          {formatMoney(Math.abs(suspect.plan - suspect.spent))}{" "}
+                          {suspect.plan > suspect.spent ? "sin registrar" : "de más"}
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                  <p className="mt-1.5 text-[10px] text-muted-foreground">
+                    Registra el gasto que falta (Movimientos → gasto en {item.accountName}) o corrige
+                    el capital en <em>Editar deuda</em>.
+                  </p>
+                </div>
+              ) : (
+                <p className="mt-1">
+                  Una de estas deudas está planeada sobre la tarjeta pero su compra no entró en el
+                  saldo de la tarjeta. Empieza por las más recientes:{" "}
+                  <span className="text-foreground">
+                    {item.debtNames.slice(0, 3).join(", ")}
+                  </span>
+                  {item.debtNames.length > 3 ? (
+                    <span className="text-muted-foreground">
+                      {" "}
+                      y {item.debtNames.length - 3} más
+                    </span>
+                  ) : null}
+                  . O registras ese gasto en la cuenta (Movimientos → gasto en {item.accountName}),
+                  o en <em>Editar deuda → Cómo se cuenta</em> la marcas como deuda aparte.
+                </p>
+              )}
             </div>
           ))}
         </div>

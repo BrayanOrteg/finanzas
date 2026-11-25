@@ -475,6 +475,17 @@ export function getCategorySpending(month: string, scope: "personal" | "family" 
   }));
 }
 
+/** Gasto real en la cuenta de cada deuda que nació de una compra del plan. */
+function purchaseSpendByDebt(): Map<number, number> {
+  const rows = all<{ debt_id: number; amount: number }>(
+    `SELECT w.purchased_debt_id AS debt_id, t.amount
+     FROM wishlist_items w
+     JOIN transactions t ON t.id = w.purchased_transaction_id
+     WHERE w.purchased_debt_id IS NOT NULL`,
+  );
+  return new Map(rows.map((row) => [row.debt_id, row.amount]));
+}
+
 /**
  * Promedio mensual de lo que entra y de lo que sale de tu bolsillo.
  * shortcut: la ventana incluye el mes en curso aunque no haya terminado, así que
@@ -742,6 +753,18 @@ export type DebtOverview = {
     /** Lo que sobra de planes: plansTotal - balance. */
     overage: number;
     debtNames: string[];
+    /**
+     * Deudas que nacieron de una compra del plan y cuyo plan de pagos no
+     * coincide con el gasto que se registró en la cuenta. Son la causa exacta
+     * del faltante; vacía cuando ninguna se puede señalar.
+     */
+    suspects: Array<{
+      name: string;
+      /** Lo que se registró como gasto en la cuenta. */
+      spent: number;
+      /** Lo que la deuda planea sobre esa cuenta. */
+      plan: number;
+    }>;
   }>;
   /**
    * Saldo de tarjetas/créditos que todavía no está detallado como deuda:
@@ -1066,6 +1089,7 @@ export function getDebtOverview(asOf = todayISO()): DebtOverview {
 
   // Saldo de la cuenta que todavía no está detallado como deuda.
   const accountsById = new Map(allAccounts.map((account) => [account.id, account]));
+  const purchaseSpend = purchaseSpendByDebt();
   const unmodeled: DebtOverview["unmodeled"] = [];
   const overSubscribed: DebtOverview["overSubscribed"] = [];
   let unmodeledOtherTotal = 0;
@@ -1102,15 +1126,25 @@ export function getDebtOverview(asOf = todayISO()): DebtOverview {
         mine: Math.max(0, remainder - other - accountSharesPrincipal),
       });
     } else if (remainder < -NOISE_FLOOR_CENTS) {
+      const suspects = inside
+        .filter((debt) => {
+          const spent = purchaseSpend.get(debt.id);
+          return spent !== undefined && spent !== debt.principal;
+        })
+        .map((debt) => ({
+          name: debt.name,
+          spent: purchaseSpend.get(debt.id) as number,
+          plan: debt.principal,
+        }));
       overSubscribed.push({
         accountId: link.id,
         accountName: link.name,
         plansTotal: debtsTotal,
         balance: Math.abs(link.balance),
         overage: -remainder,
-        // Ordenadas de la más reciente a la más antigua: la compra sin registro
-        // casi siempre es una de las primeras (el saldo inicial de la cuenta
-        // cubría todo lo anterior).
+        suspects,
+        // Sin sospechosa señalable, se listan las más recientes: el saldo
+        // inicial de la cuenta cubría todo lo anterior.
         debtNames: [...inside]
           .sort((a, b) => b.start_date.localeCompare(a.start_date))
           .map((debt) => debt.name),

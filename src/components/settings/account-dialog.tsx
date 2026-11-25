@@ -18,6 +18,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Field, Input, Select } from "@/components/ui/input";
+import { SWATCH_COLORS } from "@/components/settings/swatches";
 
 const ACCOUNT_TYPES: Array<{ value: AccountType; label: string }> = [
   { value: "cash", label: "Efectivo" },
@@ -28,7 +29,6 @@ const ACCOUNT_TYPES: Array<{ value: AccountType; label: string }> = [
   { value: "loan", label: "Crédito / préstamo" },
 ];
 
-const COLORS = ["#a51e24", "#c1272d", "#c9a13b", "#c9a13b", "#7a9b43", "#7a9b43", "#3e7d70", "#3e7d70", "#6e2a24", "#c1272d", "#8f8a7a", "#8f8a7a"];
 
 export function AccountDialog({
   initial,
@@ -136,7 +136,7 @@ export function AccountDialog({
           </Field>
           <Field label="Color">
             <div className="flex flex-wrap gap-1.5">
-              {COLORS.map((option) => (
+              {SWATCH_COLORS.map((option) => (
                 <button
                   key={option}
                   type="button"
