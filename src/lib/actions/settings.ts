@@ -18,6 +18,7 @@ const ALLOWED_KEYS = new Set([
   "salary_solidarity_pct",
   "salary_other_deductions",
   "salary_extra_annual",
+  "salary_auxiliaries",
   "job_start_date",
   "tax_uvt",
   "tax_smmlv",

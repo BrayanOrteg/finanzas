@@ -85,6 +85,8 @@ CREATE TABLE IF NOT EXISTS transactions (
   origin TEXT NOT NULL DEFAULT 'app',
   external_hash TEXT,
   recurring_id INTEGER REFERENCES recurring_rules(id) ON DELETE SET NULL,
+  -- Lote de "pagar este corte": al borrar el lote se borran estos movimientos.
+  payment_batch_id INTEGER REFERENCES debt_payment_batches(id) ON DELETE CASCADE,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -205,5 +207,24 @@ CREATE TABLE IF NOT EXISTS debt_share_payments (
 
 CREATE INDEX IF NOT EXISTS idx_debt_share_payments_share
   ON debt_share_payments (share_id);
+
+-- Cuota que ya pagaste antes de que el tiempo la consuma. La clave es la
+-- deuda + fecha de vencimiento: una cuota por deuda por fecha.
+CREATE TABLE IF NOT EXISTS debt_payment_batches (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  due_date TEXT NOT NULL,
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  from_account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS debt_paid_marks (
+  debt_id INTEGER NOT NULL REFERENCES debts(id) ON DELETE CASCADE,
+  due_date TEXT NOT NULL,
+  batch_id INTEGER REFERENCES debt_payment_batches(id) ON DELETE CASCADE,
+  PRIMARY KEY (debt_id, due_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_debt_paid_marks_debt ON debt_paid_marks (debt_id);
 
 PRAGMA user_version = 1;

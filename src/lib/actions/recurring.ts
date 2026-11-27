@@ -3,7 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db, lastId, tx } from "@/lib/db";
+import { nextSalaryDate } from "@/lib/finance/calendar";
 import { addFrequency, addMonthsISO, clampDayOfMonth, todayISO } from "@/lib/finance/dates";
+import { getSettings } from "@/lib/queries";
 import type { ActionResult } from "@/lib/types";
 
 const ruleSchema = z.object({
@@ -165,7 +167,9 @@ type DueRule = {
   active: number;
 };
 
-export async function postDueRecurring(): Promise<ActionResult<{ posted: number }>> {
+export async function postDueRecurring(): Promise<
+  ActionResult<{ posted: number; labels: string[] }>
+> {
   const today = todayISO();
   const rules = db
     .prepare(
@@ -175,6 +179,7 @@ export async function postDueRecurring(): Promise<ActionResult<{ posted: number 
     )
     .all(today) as unknown as DueRule[];
 
+  const labels: string[] = [];
   try {
     // Insertar y avanzar `next_run` son la misma decisión: si se separan, un
     // fallo a mitad deja el movimiento registrado con la fecha de pendiente sin
@@ -215,6 +220,7 @@ export async function postDueRecurring(): Promise<ActionResult<{ posted: number 
           rule.id,
         );
         count += 1;
+        labels.push(`${rule.name} (${next})`);
         next = addFrequency(next, rule.frequency, rule.interval_count);
         if (rule.frequency === "monthly" && rule.day_of_month) {
           next = clampDayOfMonth(next, rule.day_of_month);
@@ -229,7 +235,7 @@ export async function postDueRecurring(): Promise<ActionResult<{ posted: number 
     });
 
     revalidatePath("/", "layout");
-    return { ok: true, data: { posted } };
+    return { ok: true, data: { posted, labels } };
   } catch (error) {
     console.error(error);
     return { ok: false, error: "No se pudieron registrar los recurrentes" };
@@ -271,4 +277,86 @@ export async function postRecurringNow(id: number): Promise<ActionResult> {
     console.error(error);
     return { ok: false, error: "No se pudo registrar el movimiento" };
   }
+}
+
+/**
+ * La regla "Salario" que la app necesita para AUTO-registrar la nómina.
+ *
+ * El sueldo vive en los ajustes (`monthly_income` + `salary_day`) y la app lo
+ * sintetiza en calendarios y proyecciones, pero NUNCA fue un movimiento real:
+ * "Aplicar pendientes" solo registra `recurring_rules` y no existía ninguna de
+ * ingreso. Esta función crea la regla desde los ajustes (idempotente: si ya
+ * existe una regla de ingreso con pinta de salario, no hace nada).
+ *
+ * La deduplicación contra el sueldo virtual ya existe en `calendarRulesFor`,
+ * así que la proyección sigue contando UN salario al mes: la regla nueva solo
+ * aporta el movimiento real cuando llega el día.
+ */
+function ensureSalaryRule(): void {
+  const settings = getSettings();
+  // monthly_income ya trae los auxilios: settings-view lo guarda como neto +
+  // auxilios cuando usas el bloque de sueldo. Sumarlos aquí los contaría dos veces.
+  const effective = Number(settings.monthly_income || 0);
+  const day1 = Number(settings.salary_day || 0);
+  if (effective <= 0 || !day1) return;
+
+  const existing = db
+    .prepare(
+      `SELECT id FROM recurring_rules
+       WHERE active = 1 AND type = 'income'
+         AND (name LIKE '%salario%' OR name LIKE '%sueldo%'
+              OR name LIKE '%nomina%' OR name LIKE '%nómina%'
+              OR category_id = (SELECT id FROM categories WHERE name = 'Salario' AND kind = 'income'))
+       LIMIT 1`,
+    )
+    .get() as { id: number } | undefined;
+  if (existing) return;
+
+  const account = db
+    .prepare(
+      `SELECT id FROM accounts
+       WHERE archived = 0 AND type IN ('cash','bank','savings')
+       ORDER BY CASE type WHEN 'cash' THEN 1 WHEN 'bank' THEN 2 ELSE 3 END, name
+       LIMIT 1`,
+    )
+    .get() as { id: number } | undefined;
+  if (!account) return;
+
+  const category = db
+    .prepare("SELECT id FROM categories WHERE name = 'Salario' AND kind = 'income'")
+    .get() as { id: number } | undefined;
+
+  const day2 = Number(settings.salary_day_2 || 0) || null;
+  const perPayment = Math.floor(effective / (day2 ? 2 : 1));
+  const today = todayISO();
+  const insert = db.prepare(
+    `INSERT INTO recurring_rules
+      (name, type, amount, account_id, category_id, frequency, interval_count,
+       day_of_month, start_date, next_run, active, auto_post)
+     VALUES (?, 'income', ?, ?, ?, 'monthly', 1, ?, ?, ?, 1, 1)`,
+  );
+  tx(() => {
+    const start1 = clampDayOfMonth(`${today.slice(0, 7)}-01`, day1);
+    insert.run("Salario", perPayment, account.id, category?.id ?? null, day1, start1, nextSalaryDate(today, day1, null));
+    if (day2) {
+      const start2 = clampDayOfMonth(`${today.slice(0, 7)}-01`, day2);
+      insert.run("Salario (2º pago)", perPayment, account.id, category?.id ?? null, day2, start2, nextSalaryDate(today, day2, null));
+    }
+  });
+}
+
+/**
+ * Al abrir la app: asegura la regla del sueldo y registra todo lo vencido.
+ * Lo que se registró vuelve como etiquetas para mostrarlo (no en silencio).
+ */
+export async function autoPostDue(): Promise<
+  ActionResult<{ posted: number; labels: string[] }>
+> {
+  try {
+    ensureSalaryRule();
+  } catch (error) {
+    // Crear la regla no puede impedir registrar lo ya pendiente.
+    console.error(error);
+  }
+  return postDueRecurring();
 }

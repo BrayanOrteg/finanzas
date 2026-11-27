@@ -123,8 +123,10 @@ export function TaxView({
   const isProxy = grossMonthlySetting <= 0;
   const grossMonthly = grossMonthlySetting > 0 ? grossMonthlySetting : netMonthlySetting;
 
+  const auxiliaries = Number(settings.salary_auxiliaries || 0);
   const salary = computeSalary({
     gross: grossMonthly,
+    auxiliaries,
     healthPct: Number(settings.salary_health_pct || 4),
     pensionPct: Number(settings.salary_pension_pct || 4),
     solidarityPct:
@@ -142,7 +144,7 @@ export function TaxView({
     grossMonthly,
     startDate: settings.job_start_date || null,
   });
-  const grossAnnual = grossMonthly * 12 + primaAnnual + moneyInput(extraAnnual);
+  const grossAnnual = (grossMonthly + auxiliaries) * 12 + primaAnnual + moneyInput(extraAnnual);
   const contributionsAnnual = (salary.health + salary.pension + salary.solidarity) * 12;
   const assets = accountAssets + moneyInput(otherAssets);
 
@@ -350,6 +352,13 @@ export function TaxView({
                 value={`− ${formatMoney(salary.health + salary.pension + salary.solidarity)}`}
                 negative
               />
+              {salary.auxiliaries > 0 ? (
+                <Row
+                  label="Auxilios mensuales"
+                  hint="No cotizan salud/pensión; sí son ingreso para renta"
+                  value={formatMoney(salary.auxiliaries)}
+                />
+              ) : null}
               <Row label="Neto mensual" value={formatMoney(salary.net)} />
               <div className="my-2 border-t border-border" />
               {primaAnnual > 0 ? (

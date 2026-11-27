@@ -24,6 +24,11 @@ import { DebtCard } from "@/components/debts/debt-card";
 import { AccountSharesDialog } from "@/components/debts/account-shares-dialog";
 import { UnmodeledDialog } from "@/components/debts/unmodeled-dialog";
 import { SharePaymentDialog } from "@/components/debts/share-payment-dialog";
+import { PayDueDateDialog, type PayableRow } from "@/components/debts/pay-due-date-dialog";
+import { undoDebtPaymentBatch } from "@/lib/actions/debts";
+import { toast } from "sonner";
+import { useRouter } from "next/navigation";
+import { useTransition } from "react";
 
 function EquationRow({
   label,
@@ -164,11 +169,24 @@ function DebtEquation({ overview }: { overview: DebtOverview }) {
  * Cuotas agrupadas por fecha de vencimiento. Cada fecha muestra lo que cobra
  * el banco y lo que te corresponde a ti (sin las partes de otras personas).
  */
-function UpcomingPayments({ items }: { items: DebtOverviewItem[] }) {
+function UpcomingPayments({
+  items,
+  accounts,
+  paidBatches,
+}: {
+  items: DebtOverviewItem[];
+  accounts: Account[];
+  paidBatches: DebtOverview["paidBatches"];
+}) {
   const [showAll, setShowAll] = useState(false);
+  const [undoPending, startUndo] = useTransition();
+  const router = useRouter();
   const today = todayISO();
   const dates = useMemo(() => {
-    const map = new Map<string, Array<{ name: string; total: number; mine: number }>>();
+    const map = new Map<
+      string,
+      Array<{ name: string; total: number; mine: number; dest: string | null; paid: boolean }>
+    >();
     for (const debt of items) {
       if (debt.currentBalance <= 0) continue;
       const fraction = debtUserFraction(debt);
@@ -179,6 +197,11 @@ function UpcomingPayments({ items }: { items: DebtOverviewItem[] }) {
           name: debt.name,
           total: row.payment,
           mine: Math.round(row.payment * fraction),
+          dest:
+            debt.account_id !== null && (debt.account_balance_mode ?? "auto") !== "separate"
+              ? debt.accountName
+              : null,
+          paid: debt.paidDates.includes(row.date),
         });
         map.set(row.date, list);
       }
@@ -188,11 +211,32 @@ function UpcomingPayments({ items }: { items: DebtOverviewItem[] }) {
       rows: rows.sort((a, b) => b.total - a.total),
       total: rows.reduce((sum, row) => sum + row.total, 0),
       mine: rows.reduce((sum, row) => sum + row.mine, 0),
-    })).sort((a, b) => a.date.localeCompare(b.date));
+      // Filas con parte tuya: las 100 % ajenas no se pagan con tu plata.
+      payable: rows.filter((row) => row.mine > 0),
+      allPaid: rows.every((row) => row.mine <= 0 || row.paid),
+    }));
   }, [items, today]);
+  const batchByDate = new Map(paidBatches.map((b) => [b.dueDate, b]));
+
+  function undo(date: string, batchId: number) {
+    if (!window.confirm(`¿Deshacer el pago del ${formatDate(date, "d MMM yyyy")}? Se quitan las marcas y el movimiento que se registró.`)) {
+      return;
+    }
+    startUndo(async () => {
+      const result = await undoDebtPaymentBatch(batchId);
+      if (!result.ok) {
+        toast.error(result.error);
+        return;
+      }
+      toast.success("Pago deshecho");
+      router.refresh();
+    });
+  }
 
   if (dates.length === 0) return null;
-  const visible = showAll ? dates : dates.slice(0, 6);
+  const unpaid = dates.filter((entry) => !entry.allPaid);
+  const paid = dates.filter((entry) => entry.allPaid);
+  const visible = showAll ? unpaid : unpaid.slice(0, 6);
 
   return (
     <div className="rounded-2xl border border-border bg-card/70 p-4">
@@ -210,6 +254,14 @@ function UpcomingPayments({ items }: { items: DebtOverviewItem[] }) {
                 <span className="font-medium capitalize">{formatDate(entry.date, "d MMM yyyy")}</span>
               </span>
               <span className="flex flex-wrap items-center justify-end gap-x-1.5 text-right">
+                {entry.payable.length > 0 ? (
+                  <PayDueDateDialog
+                    dueDate={entry.date}
+                    rows={entry.payable.map((row) => ({ name: row.name, mine: row.mine, dest: row.dest }))}
+                    total={entry.payable.reduce((sum, row) => sum + row.mine, 0)}
+                    accounts={accounts}
+                  />
+                ) : null}
                 {entry.mine < entry.total ? (
                   <span className="tabular text-muted-foreground">
                     banco {formatMoney(entry.total)}
@@ -224,29 +276,64 @@ function UpcomingPayments({ items }: { items: DebtOverviewItem[] }) {
                   key={row.name}
                   className="flex items-center justify-between gap-2 py-0.5 text-[10px]"
                 >
-                  <span className="min-w-0 truncate text-muted-foreground">{row.name}</span>
+                  <span className="min-w-0 truncate text-muted-foreground">
+                    {row.paid ? <span className="text-positive">✓ </span> : null}
+                    {row.name}
+                  </span>
                   <span className="flex flex-wrap items-center justify-end gap-x-1.5 text-right">
                     {row.mine < row.total ? (
                       <span className="tabular text-muted-foreground">
                         banco {formatMoney(row.total)}
                       </span>
                     ) : null}
-                    <span className="tabular">tuyo {formatMoney(row.mine)}</span>
+                    <span className={cn("tabular", row.paid && "text-muted-foreground line-through")}>
+                      tuyo {formatMoney(row.mine)}
+                    </span>
                   </span>
                 </div>
               ))}
             </div>
           </details>
         ))}
+        {paid.slice(0, showAll ? undefined : 2).map((entry) => {
+          const batch = batchByDate.get(entry.date);
+          return (
+            <div
+              key={entry.date}
+              className="flex flex-wrap items-center justify-between gap-2 py-2 text-[11px]"
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="font-medium capitalize text-muted-foreground">
+                  {formatDate(entry.date, "d MMM yyyy")}
+                </span>
+                <Badge tone="positive" className="px-1.5 py-0 text-[9px]">Pagado</Badge>
+              </span>
+              <span className="flex items-center gap-2">
+                <span className="tabular text-muted-foreground">{formatMoney(entry.mine)}</span>
+                {batch ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 text-[10px]"
+                    disabled={undoPending}
+                    onClick={() => undo(entry.date, batch.id)}
+                  >
+                    Deshacer
+                  </Button>
+                ) : null}
+              </span>
+            </div>
+          );
+        })}
       </div>
-      {dates.length > 6 ? (
+      {unpaid.length > 6 ? (
         <Button
           variant="ghost"
           size="sm"
           className="mt-2 h-7 text-[10px]"
           onClick={() => setShowAll((current) => !current)}
         >
-          {showAll ? "Ver menos" : `Ver todos (${dates.length} fechas)`}
+          {showAll ? "Ver menos" : `Ver todos (${unpaid.length} fechas)`}
         </Button>
       ) : null}
     </div>
@@ -374,7 +461,7 @@ export function DebtsBoard({
 
       <DebtEquation overview={overview} />
 
-      <UpcomingPayments items={overview.items} />
+      <UpcomingPayments items={overview.items} accounts={accounts} paidBatches={overview.paidBatches} />
 
       {overview.overSubscribed.length > 0 ? (
         <div className="flex flex-col gap-2 rounded-2xl border border-negative/30 bg-negative/5 p-4">

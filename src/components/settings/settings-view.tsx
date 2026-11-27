@@ -110,10 +110,14 @@ export function SettingsView({
   const [otherDeductions, setOtherDeductions] = useState(
     centsToInput(Number(settings.salary_other_deductions || 0)),
   );
+  const [auxiliaries, setAuxiliaries] = useState(
+    centsToInput(Number(settings.salary_auxiliaries || 0)),
+  );
 
   const smmlv = Number(settings.tax_smmlv || TAX_RULES_2026.smmlv);
   const salary = computeSalary({
     gross: Math.max(0, parseAmountToCents(salaryGross) ?? 0),
+    auxiliaries: Math.max(0, parseAmountToCents(auxiliaries) ?? 0),
     healthPct: Number(healthPct) || 0,
     pensionPct: Number(pensionPct) || 0,
     solidarityPct: solidarityPct === "auto" ? "auto" : Number(solidarityPct) || 0,
@@ -159,6 +163,7 @@ export function SettingsView({
         salary_other_deductions: String(
           Math.max(0, parseAmountToCents(otherDeductions) ?? 0),
         ),
+        salary_auxiliaries: String(Math.max(0, parseAmountToCents(auxiliaries) ?? 0)),
       });
       if (result.ok) {
         toast.success("Perfil actualizado");
@@ -378,6 +383,17 @@ export function SettingsView({
                 <Input
                   value={salaryGross}
                   onChange={(event) => setSalaryGross(event.target.value)}
+                  inputMode="decimal"
+                  placeholder="0"
+                />
+              </Field>
+              <Field
+                label="Auxilios mensuales"
+                hint="Transporte, alimentación, voluntarios. No cotizan salud/pensión (Ley 100 art. 15); llegan enteros a tu neto y suman al bruto de renta."
+              >
+                <Input
+                  value={auxiliaries}
+                  onChange={(event) => setAuxiliaries(event.target.value)}
                   inputMode="decimal"
                   placeholder="0"
                 />

@@ -48,6 +48,12 @@ export function solidarityRatePct(ibcSmmlv: number): number {
 
 export type SalaryInput = {
   gross: number; // sueldo bruto mensual (centavos)
+  /**
+   * Auxilios mensuales (transporte, alimentación, voluntarios): plata que te
+   * llega cada mes pero NO cotiza salud/pensión/solidaridad (Ley 100 art. 15
+   * excluye el auxilio de transporte del IBC). Sí es pago laboral para renta.
+   */
+  auxiliaries?: number;
   healthPct?: number; // 4 por defecto
   pensionPct?: number; // 4 por defecto
   solidarityPct?: number | "auto"; // "auto" según SMMLV
@@ -57,6 +63,7 @@ export type SalaryInput = {
 
 export type SalaryBreakdown = {
   gross: number;
+  auxiliaries: number;
   contributionBase: number;
   capped: boolean;
   ibcSmmlv: number;
@@ -93,9 +100,11 @@ export function computeSalary(input: SalaryInput): SalaryBreakdown {
   const pension = Math.round((contributionBase * pensionPct) / 100);
   const solidarity = Math.round((contributionBase * solidarityPct) / 100);
   const totalDeductions = health + pension + solidarity + other;
+  const auxiliaries = Math.max(0, Math.round(input.auxiliaries ?? 0));
 
   return {
     gross,
+    auxiliaries,
     contributionBase,
     capped: gross > contributionBase,
     ibcSmmlv,
@@ -107,7 +116,8 @@ export function computeSalary(input: SalaryInput): SalaryBreakdown {
     solidarity,
     other,
     totalDeductions,
-    net: Math.max(0, gross - totalDeductions),
+    // Los auxilios no sufren descuentos de ley: llegan enteros al bolsillo.
+    net: Math.max(0, gross - totalDeductions + auxiliaries),
   };
 }
 

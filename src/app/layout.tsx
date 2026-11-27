@@ -3,6 +3,7 @@ import { IBM_Plex_Mono, IBM_Plex_Sans, Special_Elite } from "next/font/google";
 import { Toaster } from "sonner";
 import "./globals.css";
 import { Sidebar } from "@/components/layout/sidebar";
+import { AutoPost } from "@/components/layout/auto-post";
 import { Topbar } from "@/components/layout/topbar";
 import { getAccounts, getCategories, getFamilyMemberRefs, getSettings } from "@/lib/queries";
 
@@ -65,6 +66,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       className={`${display.variable} ${body.variable} ${mono.variable}`}
     >
       <body>
+        <AutoPost />
         <Sidebar profileName={settings.profile_name ?? ""} />
         <div className="lg:pl-60">
           <Topbar

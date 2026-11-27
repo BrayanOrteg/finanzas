@@ -147,17 +147,25 @@ export function buildSchedule(input: AmortizationInput): AmortizationResult {
   };
 }
 
+/**
+ * Saldo pendiente de un cronograma a una fecha.
+ * `paidDates`: cuotas que ya pagaste (marcadas en la app). Se consumen como si
+ * ya hubieran vencido: el saldo baja y la proyección deja de contarlas. El
+ * recorrido se detiene en la primera cuota NO pagada del futuro: la amortización
+ * es secuencial, no se puede consumir la fila 7 sin haber consumido la 6.
+ */
 export function currentBalanceFromSchedule(
   schedule: AmortizationResult,
   asOf = todayISO(),
   initialPrincipal = 0,
+  paidDates?: ReadonlySet<string>,
 ): number {
   // Sin cronograma puede ser capital 0 o una cuota que no cubre intereses.
   // En el segundo caso el saldo sigue siendo el capital inicial.
   if (!schedule.rows.length) return Math.max(0, initialPrincipal);
   let balance = schedule.rows[0].balance + schedule.rows[0].principal + schedule.rows[0].extra;
   for (const row of schedule.rows) {
-    if (row.date <= asOf) balance = row.balance;
+    if (row.date <= asOf || paidDates?.has(row.date)) balance = row.balance;
     else break;
   }
   return Math.max(0, balance);

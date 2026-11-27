@@ -44,6 +44,17 @@ pnpm build
 pnpm start
 ```
 
+### El sueldo y los recurrentes se registran solos
+
+Al abrir la app (carga completa de página, una vez por día y pestaña) se registra todo lo vencido:
+**nómina, arriendo, servicios, cuotas recurrentes**. Sale un aviso con lo que se registró, no en
+silencio; si algo no pasó, lo borras o marcás "ya pagué este mes" en Movimientos.
+
+Para eso la app crea sola la regla recurrente de tu sueldo desde **Ajustes → Perfil** (ingreso
+neto mensual y día de nómina). Es idempotente: si ya tenés una regla de ingreso con pinta de
+salario, no crea otra. El sueldo sigue proyectándose en calendario y plan de compras aunque no
+haya movimiento real; la regla nueva solo aporta el movimiento cuando llega el día.
+
 ### Desde el celular (misma WiFi)
 
 `pnpm dev` escucha solo en `localhost`, a propósito: cualquier dispositivo de tu red podría ver y
@@ -125,7 +136,21 @@ Secuencia que se puede verificar sola:
 | **Familia** | Préstamos y gastos compartidos en ambas direcciones, abonos, deudas compartidas |
 | **Ajustes** | Perfil, sueldo y descuentos, cuentas, categorías, recurrentes, API y datos |
 
-## Normativa colombiana
+### Pagar un corte de una vez
+
+En **Deudas → Pagos por fecha**, cada fecha de vencimiento tiene **"Pagar este corte"**: marca
+como pagadas **todas las cuotas tuyas** que vencen ese día y registra el pago en un solo
+movimiento (transferencia a la tarjeta, o gasto si la deuda es aparte). Sin eso, pagar el corte
+te castigaba dos veces: la transferencia bajaba tu líquido y las cuotas seguían restándose en la
+proyección, además de disparar el aviso rojo de "saldo insuficiente".
+
+- La parte de otras personas **no** se paga acá: se registra con sus abonos, como siempre.
+- Una deuda 100 % ajena no entra (de ahí no sale plata tuya).
+- Lo que pagaste queda con `✓` y el total tachado; la fecha se mueve a un grupo "Pagado" con
+  **Deshacer**, que borra las marcas y el movimiento en la misma transacción.
+- El saldo de la deuda baja aunque la cuota venza en el futuro: pagaste, ya no lo debés.
+
+### Normativa colombiana
 
 La app implementa reglas locales, no genéricas:
 
@@ -133,6 +158,9 @@ La app implementa reglas locales, no genéricas:
   Amortización francesa. Tasa por defecto 27,9 % EA.
 - **Seguridad social**: salud 4 %, pensión 4 %, Fondo de Solidaridad Pensional por tramos (art. 27,
   Ley 100 de 1993), cotización topada en 25 SMMLV.
+- **Auxilios mensuales** (transporte, alimentación, voluntarios): campo en Ajustes → Perfil. No
+  cotizan salud/pensión/solidaridad (Ley 100 art. 15 excluye el auxilio de transporte del IBC), así
+  que llegan enteros al neto; **sí** son pagos laborales para renta y entran al bruto anual.
 - **Renta**: tabla del art. 241 del Estatuto Tributario, renta exenta del 25 % del art. 206 num. 10
   (tope 790 UVT), límite conjunto del art. 336, y los tres topes de declaración del art. 592
   (ingresos 1.400 UVT, patrimonio 4.500 UVT, consumos 1.400 UVT).

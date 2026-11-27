@@ -324,6 +324,21 @@ al 100 % de otra persona tampoco suman al saldo de la deuda ni al saldo sin mape
 dashboard y en Proyección se muestra "De otro". En Capacidad se sigue mostrando la cuota
 completa porque el banco evalúa la deuda a tu nombre.
 
+### Cuotas pagadas (`debt_paid_marks` / `debt_payment_batches`)
+
+El cronograma de una deuda es **proyección**: sus filas no tienen estado. Cuando pagás un corte,
+la app guarda la fecha vencida en `debt_paid_marks` (clave: deuda + fecha) y el lote en
+`debt_payment_batches`. Dos consecuencias, ambas intencionales:
+
+- `debtPaymentsInRange` salta esas fechas → calendario, plan de compras, "pendiente hasta la
+  nómina" y proyección dejan de contarlas **sin tocar el cronograma** (nada se reescribe).
+- `currentBalanceFromSchedule` las consume → tu saldo baja aunque la cuota venza en el futuro.
+  El recorrido se detiene en la primera cuota **no** pagada: la amortización es secuencial, no se
+  puede consumir la fila 7 sin la 6.
+
+El movimiento que se crea lleva `transactions.payment_batch_id`. "Deshacer" borra el lote y la
+cascada se lleva marcas y movimiento; la deuda no se toca.
+
 ### Compras del plan registradas como deuda
 
 Al marcar una compra **con tarjeta** como "Ya la compré", se abre el mismo formulario de deuda

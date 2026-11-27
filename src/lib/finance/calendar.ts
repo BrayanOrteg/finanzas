@@ -82,6 +82,8 @@ export type DebtLike = {
   schedule?: { rows: Array<{ date: string; payment: number }> };
   /** Partes asignadas a otras personas. */
   shares?: Array<{ share_pct: number | null; share_amount: number | null }>;
+  /** Fechas de cuota que ya pagaste ("pagar este corte"). */
+  paidDates?: readonly string[];
 };
 
 export type WishlistLike = {
@@ -262,9 +264,10 @@ export function debtPaymentsInRange(
   // Si la deuda ya trae su cronograma (con el ciclo de la tarjeta), esas son
   // las fechas reales de cada cuota.
   const fraction = debtUserFraction(debt);
+  const paid = new Set(debt.paidDates ?? []);
   if (debt.schedule?.rows.length) {
     return debt.schedule.rows
-      .filter((row) => row.date >= fromISO && row.date <= last)
+      .filter((row) => row.date >= fromISO && row.date <= last && !paid.has(row.date))
       .map((row) => ({
         date: row.date,
         amount: Math.round(row.payment * fraction),
@@ -281,7 +284,13 @@ export function debtPaymentsInRange(
   while (month <= endMonth && guard < 600) {
     const date = clampDayOfMonth(`${month}-01`, day);
     const amount = Math.round(debt.payment * fraction);
-    if (date >= fromISO && date <= last && date >= debt.start_date && amount > 0) {
+    if (
+      date >= fromISO &&
+      date <= last &&
+      date >= debt.start_date &&
+      amount > 0 &&
+      !paid.has(date)
+    ) {
       out.push({ date, amount });
     }
     month = addMonthsToKey(month, 1);

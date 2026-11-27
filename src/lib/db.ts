@@ -63,6 +63,7 @@ function migrate(database: DatabaseSync) {
     ["family_entries", "transaction_id", "INTEGER REFERENCES transactions(id) ON DELETE SET NULL"],
     ["family_entries", "counted_in_account", "INTEGER NOT NULL DEFAULT 0"],
     ["wishlist_items", "purchased_debt_id", "INTEGER REFERENCES debts(id) ON DELETE SET NULL"],
+    ["transactions", "payment_batch_id", "INTEGER REFERENCES debt_payment_batches(id) ON DELETE CASCADE"],
   ];
 
   for (const [table, column, definition] of additions) {
@@ -128,6 +129,7 @@ function seedDefaults(database: DatabaseSync) {
     salary_solidarity_pct: "auto",
     salary_other_deductions: "0",
     salary_extra_annual: "0",
+    salary_auxiliaries: "0",
     job_start_date: "",
     // Renta (año gravable 2026): UVT $52.374 y SMMLV $1.750.905.
     tax_uvt: "5237400",

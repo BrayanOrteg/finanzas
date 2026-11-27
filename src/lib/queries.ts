@@ -594,6 +594,8 @@ export function getBudgetTotals(month: string): {
 /* ------------------------------------------------------------------ */
 
 export type DebtWithMetrics = Debt & {
+  /** Fechas de cuota marcadas como pagadas ("pagar este corte"). */
+  paidDates: string[];
   currentBalance: number;
   payment: number;
   remainingInterest: number;
@@ -612,6 +614,7 @@ export function debtMetrics(
   debt: Debt,
   asOf = todayISO(),
   card?: { statementDay: number | null; paymentDay: number | null } | null,
+  paidDates: readonly string[] = [],
 ): DebtWithMetrics {
   // En tarjetas, la primera cuota nace del ciclo real: compra → corte → pago.
   // Si la deuda tiene una fecha de primera cuota explícita, esa manda.
@@ -630,15 +633,18 @@ export function debtMetrics(
     paymentDay: card?.paymentDay ?? debt.payment_day,
     firstPaymentDate,
   });
-  const currentBalance = currentBalanceFromSchedule(schedule, asOf, debt.principal);
+  const paid = new Set(paidDates);
+  const currentBalance = currentBalanceFromSchedule(schedule, asOf, debt.principal, paid);
+  // El interés de una cuota ya pagada tampoco queda por cobrar.
   const remainingInterest = schedule.rows
-    .filter((row) => row.date > asOf)
+    .filter((row) => row.date > asOf && !paid.has(row.date))
     .reduce((sum, row) => sum + row.interest, 0);
   const progress =
     debt.principal > 0 ? Math.min(100, Math.max(0, (1 - currentBalance / debt.principal) * 100)) : 0;
 
   return {
     ...debt,
+    paidDates: [...paid],
     currentBalance,
     payment: schedule.monthlyPayment,
     remainingInterest,
@@ -648,15 +654,30 @@ export function debtMetrics(
   };
 }
 
+/** Marcas de cuotas pagadas, por deuda. */
+function paidMarks(): Map<number, string[]> {
+  const rows = all<{ debt_id: number; due_date: string }>(
+    "SELECT debt_id, due_date FROM debt_paid_marks",
+  );
+  const map = new Map<number, string[]>();
+  for (const row of rows) {
+    const list = map.get(row.debt_id) ?? [];
+    list.push(row.due_date);
+    map.set(row.debt_id, list);
+  }
+  return map;
+}
+
 export function getDebtsWithMetrics(asOf = todayISO()): DebtWithMetrics[] {
   const accounts = new Map(getAccounts(true).map((account) => [account.id, account]));
+  const marks = paidMarks();
   return getDebts().map((debt) => {
     const account = debt.account_id ? accounts.get(debt.account_id) : undefined;
     const card =
       account?.type === "credit_card"
         ? { statementDay: account.statement_day, paymentDay: account.payment_day }
         : null;
-    return debtMetrics(debt, asOf, card);
+    return debtMetrics(debt, asOf, card, marks.get(debt.id));
   });
 }
 
@@ -737,6 +758,8 @@ export type DebtOverview = {
     accountName: string;
     debtNames: string[];
   }>;
+  /** Lotes de "pagar este corte" (badge de pagado y deshacer). */
+  paidBatches: Array<{ id: number; dueDate: string; amount: number }>;
   /**
    * El saldo de la cuenta no alcanza a cubrir los planes de pago registrados
    * dentro de ella: falta el movimiento de alguna compra (o esa deuda no es de
@@ -1202,6 +1225,9 @@ export function getDebtOverview(asOf = todayISO()): DebtOverview {
     mixedLinks,
     unmodeled,
     overSubscribed,
+    paidBatches: all<{ id: number; due_date: string; amount: number }>(
+      "SELECT id, due_date, amount FROM debt_payment_batches ORDER BY due_date DESC",
+    ).map((row) => ({ id: row.id, dueDate: row.due_date, amount: row.amount })),
   };
 }
 
@@ -1415,6 +1441,8 @@ function calendarSources(settings: Settings, debts: DebtWithMetrics[]) {
   const salaryDay = Number(settings.salary_day || 0) || null;
   const salaryDay2 = Number(settings.salary_day_2 || 0) || null;
   const averages = getMonthlyAverages(3);
+  // monthly_income es la red: cuando usas el bloque de sueldo, la app lo guarda
+  // como neto + auxilios. No se suman aquí otra vez.
   const configuredIncome = Number(settings.monthly_income || 0);
   const monthlyIncome = configuredIncome > 0 ? configuredIncome : averages.income;
   return {

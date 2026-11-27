@@ -54,8 +54,10 @@ export default async function DashboardPage({
   const taxGrossMonthly = salaryConfigured
     ? Number(data.settings.salary_gross)
     : averageIncome;
+  const taxAuxiliaries = Number(data.settings.salary_auxiliaries || 0);
   const taxSalary = computeSalary({
     gross: taxGrossMonthly,
+    auxiliaries: taxAuxiliaries,
     healthPct: Number(data.settings.salary_health_pct || 4),
     pensionPct: Number(data.settings.salary_pension_pct || 4),
     solidarityPct:
@@ -71,7 +73,9 @@ export default async function DashboardPage({
     startDate: data.settings.job_start_date || null,
   });
   const taxAnnual =
-    taxGrossMonthly * 12 + taxPrima + Number(data.settings.salary_extra_annual || 0);
+    (taxGrossMonthly + taxAuxiliaries) * 12 +
+    taxPrima +
+    Number(data.settings.salary_extra_annual || 0);
   const taxThresholdUvt = Number(
     data.settings.tax_income_uvt || TAX_RULES_2026.incomeThresholdUvt,
   );
