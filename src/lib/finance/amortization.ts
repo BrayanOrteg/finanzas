@@ -149,24 +149,31 @@ export function buildSchedule(input: AmortizationInput): AmortizationResult {
 
 /**
  * Saldo pendiente de un cronograma a una fecha.
- * `paidDates`: cuotas que ya pagaste (marcadas en la app). Se consumen como si
- * ya hubieran vencido: el saldo baja y la proyección deja de contarlas. El
- * recorrido se detiene en la primera cuota NO pagada del futuro: la amortización
- * es secuencial, no se puede consumir la fila 7 sin haber consumido la 6.
+ * `paid`: cuotas que ya pagaste, con la fracción de la cuota que salió de tu
+ * bolsillo (1 = la cuota completa, 0.5 = tu mitad de una deuda compartida). El
+ * saldo baja solo por esa fracción: la parte de otra persona sigue debiéndose
+ * hasta que alguien la pague. El recorrido se detiene en la primera cuota sin
+ * pagar del futuro: la amortización es secuencial, no se puede consumir la
+ * fila 7 sin haber consumido la 6.
  */
 export function currentBalanceFromSchedule(
   schedule: AmortizationResult,
   asOf = todayISO(),
   initialPrincipal = 0,
-  paidDates?: ReadonlySet<string>,
+  paid?: ReadonlyMap<string, number>,
 ): number {
   // Sin cronograma puede ser capital 0 o una cuota que no cubre intereses.
   // En el segundo caso el saldo sigue siendo el capital inicial.
   if (!schedule.rows.length) return Math.max(0, initialPrincipal);
   let balance = schedule.rows[0].balance + schedule.rows[0].principal + schedule.rows[0].extra;
   for (const row of schedule.rows) {
-    if (row.date <= asOf || paidDates?.has(row.date)) balance = row.balance;
-    else break;
+    // Una cuota vencida cuenta entera; una futura, solo lo que ya pagaste de ella.
+    const fraction = row.date <= asOf ? 1 : (paid?.get(row.date) ?? 0);
+    if (fraction <= 0) break;
+    if (fraction >= 1) balance = row.balance;
+    else balance -= Math.round((row.principal + row.extra) * fraction);
+    // Pagar una parte deja la fila a medias: las siguientes siguen pendientes.
+    if (fraction < 1) break;
   }
   return Math.max(0, balance);
 }

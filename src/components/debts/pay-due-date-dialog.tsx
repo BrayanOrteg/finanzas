@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { Banknote, Check } from "lucide-react";
+import { Check } from "lucide-react";
 import { toast } from "sonner";
 import type { Account } from "@/lib/types";
 import { payDebtDueDate } from "@/lib/actions/debts";
@@ -20,23 +20,29 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 
-export type PayableRow = { name: string; mine: number; dest: string | null };
+/** Una fila del corte: lo tuyo, y lo que es de otras personas en esa cuota. */
+export type PayableRow = {
+  name: string;
+  mine: number;
+  /** Cuota completa de esa deuda en esa fecha (banco). */
+  total: number;
+  dest: string | null;
+};
 
 /**
- * Confirma "pagar este corte": marca como pagadas todas las cuotas tuyas que
- * vencen en la fecha y registra el pago (transferencia a la tarjeta o gasto)
- * en la misma transacción. La parte de otras personas NO se paga aquí: se
- * registra con sus abonos, como siempre.
+ * Confirma un corte. Dos formas de pagarlo:
+ * - "Mi parte": sale de tu bolsillo solo tu fracción; las partes ajenas siguen
+ *   apareciendo como deuda de cada persona.
+ * - "Todo el corte": adelantas también la parte ajena; queda registrada como
+ *   abono de esa persona y la cuota desaparece entera.
  */
 export function PayDueDateDialog({
   dueDate,
   rows,
-  total,
   accounts,
 }: {
   dueDate: string;
   rows: PayableRow[];
-  total: number;
   accounts: Account[];
 }) {
   const router = useRouter();
@@ -44,26 +50,33 @@ export function PayDueDateDialog({
   const liquid = accounts.filter((account) =>
     ["cash", "bank", "savings"].includes(account.type),
   );
+  const mineTotal = rows.reduce((sum, row) => sum + row.mine, 0);
+  const allTotal = rows.reduce((sum, row) => sum + row.total, 0);
+  const hasOthers = allTotal > mineTotal;
   const [accountId, setAccountId] = useState<number | "">(
-    liquid.find((account) => account.balance >= total)?.id ?? liquid[0]?.id ?? "",
+    liquid.find((account) => account.balance >= mineTotal)?.id ?? liquid[0]?.id ?? "",
   );
   const destinations = [...new Set(rows.map((row) => row.dest).filter(Boolean))];
 
-  function submit() {
+  function submit(mode: "mine" | "all") {
     if (!accountId) {
       toast.error("Elige la cuenta de donde sale el pago");
       return;
     }
     startTransition(async () => {
-      const result = await payDebtDueDate({ dueDate, fromAccountId: Number(accountId) });
+      const result = await payDebtDueDate({
+        dueDate,
+        fromAccountId: Number(accountId),
+        mode,
+      });
       if (!result.ok) {
         toast.error(result.error);
         return;
       }
       toast.success(
-        `Corte del ${formatDate(dueDate, "d MMM")} pagado: ${result.data?.marked} cuotas · ${formatMoney(
-          result.data?.total ?? 0,
-        )}`,
+        `Corte del ${formatDate(dueDate, "d MMM")} pagado: ${result.data?.rows} ${
+          result.data?.rows === 1 ? "cuota" : "cuotas"
+        } · ${formatMoney(result.data?.total ?? 0)}`,
       );
       router.refresh();
     });
@@ -73,16 +86,16 @@ export function PayDueDateDialog({
     <Dialog>
       <DialogTrigger asChild>
         <Button size="sm" variant="outline" className="h-7 text-[10px]">
-          <Banknote className="h-3 w-3" />
-          Pagar este corte
+          <Check className="h-3 w-3" />
+          Pagar corte
         </Button>
       </DialogTrigger>
       <DialogContent size="sm">
         <DialogHeader>
-          <DialogTitle>Pagar el corte del {formatDate(dueDate, "d MMM yyyy")}</DialogTitle>
+          <DialogTitle>Corte del {formatDate(dueDate, "d MMM yyyy")}</DialogTitle>
           <DialogDescription>
-            Se marcan como pagadas {rows.length} cuotas tuyas y se registra el pago en un solo
-            movimiento. Lo de otras personas no se paga aquí: se registra con sus abonos.
+            Elige si pagas solo lo tuyo o todo el corte. Si adelantas la parte de otras
+            personas, queda registrada como abono suyo.
           </DialogDescription>
         </DialogHeader>
 
@@ -97,12 +110,21 @@ export function PayDueDateDialog({
                   {row.name}
                   {row.dest ? null : <span className="text-[9px]"> · aparte</span>}
                 </span>
-                <span className="tabular shrink-0">{formatMoney(row.mine)}</span>
+                <span className="flex shrink-0 items-baseline gap-2">
+                  {row.total > row.mine ? (
+                    <span className="tabular text-[10px] text-muted-foreground">
+                      {formatMoney(row.total)}
+                    </span>
+                  ) : null}
+                  <span className="tabular">{formatMoney(row.mine)}</span>
+                </span>
               </div>
             ))}
             <div className="flex items-center justify-between gap-2 px-2 py-1.5 font-medium">
-              <span>Total tuyo</span>
-              <span className="tabular">{formatMoney(total)}</span>
+              <span>Tuyo{hasOthers ? " · banco" : ""}</span>
+              <span className="tabular">
+                {hasOthers ? `${formatMoney(mineTotal)} · ${formatMoney(allTotal)}` : formatMoney(mineTotal)}
+              </span>
             </div>
           </div>
 
@@ -128,9 +150,18 @@ export function PayDueDateDialog({
         </div>
 
         <DialogFooter>
-          <Button onClick={submit} disabled={pending || !accountId}>
+          {hasOthers ? (
+            <Button
+              variant="ghost"
+              onClick={() => submit("all")}
+              disabled={pending || !accountId}
+            >
+              Pagar todo ({formatMoney(allTotal)})
+            </Button>
+          ) : null}
+          <Button onClick={() => submit("mine")} disabled={pending || !accountId}>
             <Check className="h-3.5 w-3.5" />
-            Marcar pagado y registrar
+            Pagar mi parte ({formatMoney(mineTotal)})
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -594,8 +594,10 @@ export function getBudgetTotals(month: string): {
 /* ------------------------------------------------------------------ */
 
 export type DebtWithMetrics = Debt & {
-  /** Fechas de cuota marcadas como pagadas ("pagar este corte"). */
+  /** Fechas con algún pago registrado ("pagar este corte"). */
   paidDates: string[];
+  /** Fracción (0–1) de cada cuota que ya salió de tu bolsillo. */
+  paidFractions: Map<string, number>;
   currentBalance: number;
   payment: number;
   remainingInterest: number;
@@ -614,7 +616,7 @@ export function debtMetrics(
   debt: Debt,
   asOf = todayISO(),
   card?: { statementDay: number | null; paymentDay: number | null } | null,
-  paidDates: readonly string[] = [],
+  paidAmounts: ReadonlyMap<string, number> = new Map(),
 ): DebtWithMetrics {
   // En tarjetas, la primera cuota nace del ciclo real: compra → corte → pago.
   // Si la deuda tiene una fecha de primera cuota explícita, esa manda.
@@ -633,18 +635,31 @@ export function debtMetrics(
     paymentDay: card?.paymentDay ?? debt.payment_day,
     firstPaymentDate,
   });
-  const paid = new Set(paidDates);
+  // Fracción pagada de cada cuota: lo que salió de tu bolsillo sobre el valor
+  // de la fila. Tu mitad de una deuda compartida deja la fila a medias (0,5),
+  // así que el saldo baja solo por tu parte y la del otro sigue debiéndose.
+  // Las marcas viejas (sin monto) se leen como "pagaste tu fracción": es lo que
+  // hacían de verdad, y deja debiendo la parte de la otra persona.
+  const paid = new Map<string, number>();
+  for (const row of schedule.rows) {
+    const amount = paidAmounts.get(row.date);
+    if (amount === undefined) continue;
+    const fraction =
+      amount > 0 ? Math.min(1, amount / row.payment) : debtUserFraction({ ...debt, schedule });
+    if (fraction > 0) paid.set(row.date, fraction);
+  }
   const currentBalance = currentBalanceFromSchedule(schedule, asOf, debt.principal, paid);
   // El interés de una cuota ya pagada tampoco queda por cobrar.
   const remainingInterest = schedule.rows
-    .filter((row) => row.date > asOf && !paid.has(row.date))
-    .reduce((sum, row) => sum + row.interest, 0);
+    .filter((row) => row.date > asOf && (paid.get(row.date) ?? 0) < 1)
+    .reduce((sum, row) => sum + Math.round(row.interest * (1 - (paid.get(row.date) ?? 0))), 0);
   const progress =
     debt.principal > 0 ? Math.min(100, Math.max(0, (1 - currentBalance / debt.principal) * 100)) : 0;
 
   return {
     ...debt,
-    paidDates: [...paid],
+    paidDates: [...paid.keys()],
+    paidFractions: paid,
     currentBalance,
     payment: schedule.monthlyPayment,
     remainingInterest,
@@ -654,16 +669,16 @@ export function debtMetrics(
   };
 }
 
-/** Marcas de cuotas pagadas, por deuda. */
-function paidMarks(): Map<number, string[]> {
-  const rows = all<{ debt_id: number; due_date: string }>(
-    "SELECT debt_id, due_date FROM debt_paid_marks",
+/** Cuánto pagaste de cada cuota, por deuda y fecha. */
+function paidMarks(): Map<number, Map<string, number>> {
+  const rows = all<{ debt_id: number; due_date: string; paid_amount: number }>(
+    "SELECT debt_id, due_date, paid_amount FROM debt_paid_marks",
   );
-  const map = new Map<number, string[]>();
+  const map = new Map<number, Map<string, number>>();
   for (const row of rows) {
-    const list = map.get(row.debt_id) ?? [];
-    list.push(row.due_date);
-    map.set(row.debt_id, list);
+    const dates = map.get(row.debt_id) ?? new Map<string, number>();
+    dates.set(row.due_date, (dates.get(row.due_date) ?? 0) + row.paid_amount);
+    map.set(row.debt_id, dates);
   }
   return map;
 }
@@ -858,28 +873,25 @@ export function getDebtShares(
     const list = paymentsByShare.get(share.id) ?? [];
     const paid = list.reduce((sum, payment) => sum + payment.amount, 0);
     let total = Math.max(0, share.share_amount ?? 0);
-    let principalPending = Math.max(0, total - paid);
+    let capitalRatio = 1;
     if (share.debt_id) {
       const debt = debtsById.get(share.debt_id);
-      // Base sobre lo que FALTA por pagar (saldo actual + intereses futuros),
-      // no sobre el total original: las cuotas ya pagadas no se le cobran.
-      const remainingToPay = debt
-        ? debt.currentBalance + debt.remainingInterest
+      // Base: la obligación COMPLETA (capital + intereses del cronograma), no
+      // lo que falta. Con la base sobre el saldo, cada cuota que pagabas le
+      // bajaba también la deuda a la otra persona: pagar tu mitad le perdonaba
+      // la suya, y una cuota pagada borraba la parte ajena de esa cuota.
+      // shortcut: una parte creada DESPUÉS de haber pagado cuotas se calcula
+      // sobre la deuda entera; en ese caso ajusta el monto a mano.
+      const obligation = debt
+        ? debt.schedule.rows.reduce((sum, row) => sum + row.payment, 0)
         : 0;
-      total = shareTotal(share, remainingToPay);
-      const pending = Math.max(0, total - paid);
-      // Para restar de tu deuda se usa solo el capital: el interés futuro de
-      // la otra persona no reduce lo que tú debes al banco hoy.
-      principalPending =
-        debt && remainingToPay > 0
-          ? Math.max(
-              0,
-              Math.round(pending * (debt.currentBalance / remainingToPay)),
-            )
-          : pending;
+      total = shareTotal(share, obligation);
+      capitalRatio = debt && obligation > 0 ? debt.principal / obligation : 1;
     }
     const pending = Math.max(0, total - paid);
-    principalPending = Math.min(principalPending, pending);
+    // Para restar de tu deuda se usa solo el capital: el interés futuro de la
+    // otra persona no reduce lo que tú debes al banco hoy.
+    const principalPending = Math.min(pending, Math.round(pending * capitalRatio));
     return {
       ...share,
       paid,

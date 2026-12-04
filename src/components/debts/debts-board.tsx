@@ -185,23 +185,37 @@ function UpcomingPayments({
   const dates = useMemo(() => {
     const map = new Map<
       string,
-      Array<{ name: string; total: number; mine: number; dest: string | null; paid: boolean }>
+      Array<{
+        name: string;
+        total: number;
+        mine: number;
+        pendingMine: number;
+        paid: number;
+        dest: string | null;
+      }>
     >();
     for (const debt of items) {
-      if (debt.currentBalance <= 0) continue;
+      if (debt.currentBalance <= 0 && debt.paidDates.length === 0) continue;
       const fraction = debtUserFraction(debt);
       for (const row of debt.schedule.rows) {
         if (row.date < today || row.payment <= 0) continue;
+        const paid = debt.paidFractions.get(row.date) ?? 0;
+        // Lo que aún te toca: tu fracción menos lo que ya pagaste de esa fila.
+        const pendingMine = Math.max(0, Math.round(row.payment * (fraction - paid)));
+        // Pagaste tu parte: la fila sale de tu lista aunque la persona deba la
+        // suya (esa deuda se sigue viendo en su ficha, no como tu cuota).
+        if (pendingMine <= 0) continue;
         const list = map.get(row.date) ?? [];
         list.push({
           name: debt.name,
           total: row.payment,
           mine: Math.round(row.payment * fraction),
+          pendingMine,
+          paid,
           dest:
             debt.account_id !== null && (debt.account_balance_mode ?? "auto") !== "separate"
               ? debt.accountName
               : null,
-          paid: debt.paidDates.includes(row.date),
         });
         map.set(row.date, list);
       }
@@ -210,13 +224,16 @@ function UpcomingPayments({
       date,
       rows: rows.sort((a, b) => b.total - a.total),
       total: rows.reduce((sum, row) => sum + row.total, 0),
-      mine: rows.reduce((sum, row) => sum + row.mine, 0),
-      // Filas con parte tuya: las 100 % ajenas no se pagan con tu plata.
-      payable: rows.filter((row) => row.mine > 0),
-      allPaid: rows.every((row) => row.mine <= 0 || row.paid),
+      mine: rows.reduce((sum, row) => sum + row.pendingMine, 0),
+      // Filas con parte tuya pendiente: las 100 % ajenas no se pagan con tu plata.
+      payable: rows.map((row) => ({
+        name: row.name,
+        mine: row.pendingMine,
+        total: row.total,
+        dest: row.dest,
+      })),
     }));
   }, [items, today]);
-  const batchByDate = new Map(paidBatches.map((b) => [b.dueDate, b]));
 
   function undo(date: string, batchId: number) {
     if (!window.confirm(`¿Deshacer el pago del ${formatDate(date, "d MMM yyyy")}? Se quitan las marcas y el movimiento que se registró.`)) {
@@ -233,9 +250,8 @@ function UpcomingPayments({
     });
   }
 
-  if (dates.length === 0) return null;
-  const unpaid = dates.filter((entry) => !entry.allPaid);
-  const paid = dates.filter((entry) => entry.allPaid);
+  if (dates.length === 0 && paidBatches.length === 0) return null;
+  const unpaid = dates;
   const visible = showAll ? unpaid : unpaid.slice(0, 6);
 
   return (
@@ -257,8 +273,7 @@ function UpcomingPayments({
                 {entry.payable.length > 0 ? (
                   <PayDueDateDialog
                     dueDate={entry.date}
-                    rows={entry.payable.map((row) => ({ name: row.name, mine: row.mine, dest: row.dest }))}
-                    total={entry.payable.reduce((sum, row) => sum + row.mine, 0)}
+                    rows={entry.payable}
                     accounts={accounts}
                   />
                 ) : null}
@@ -277,7 +292,7 @@ function UpcomingPayments({
                   className="flex items-center justify-between gap-2 py-0.5 text-[10px]"
                 >
                   <span className="min-w-0 truncate text-muted-foreground">
-                    {row.paid ? <span className="text-positive">✓ </span> : null}
+                    {row.paid > 0 ? <span className="text-positive">◐ </span> : null}
                     {row.name}
                   </span>
                   <span className="flex flex-wrap items-center justify-end gap-x-1.5 text-right">
@@ -286,43 +301,43 @@ function UpcomingPayments({
                         banco {formatMoney(row.total)}
                       </span>
                     ) : null}
-                    <span className={cn("tabular", row.paid && "text-muted-foreground line-through")}>
-                      tuyo {formatMoney(row.mine)}
-                    </span>
+                    <span className="tabular">tuyo {formatMoney(row.pendingMine)}</span>
                   </span>
                 </div>
               ))}
             </div>
           </details>
         ))}
-        {paid.slice(0, showAll ? undefined : 2).map((entry) => {
-          const batch = batchByDate.get(entry.date);
+        {/* Todos los lotes: un pago de solo tu parte deja la cuota ajena
+            pendiente, pero el movimiento se debe poder deshacer igual. */}
+        {paidBatches.slice(0, showAll ? undefined : 2).map((batch) => {
+          const stillPending = dates.some((entry) => entry.date === batch.dueDate);
           return (
-            <div
-              key={entry.date}
-              className="flex flex-wrap items-center justify-between gap-2 py-2 text-[11px]"
-            >
-              <span className="flex min-w-0 items-center gap-1.5">
-                <span className="font-medium capitalize text-muted-foreground">
-                  {formatDate(entry.date, "d MMM yyyy")}
-                </span>
-                <Badge tone="positive" className="px-1.5 py-0 text-[9px]">Pagado</Badge>
+          <div
+            key={batch.id}
+            className="flex flex-wrap items-center justify-between gap-2 py-2 text-[11px]"
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="font-medium capitalize text-muted-foreground">
+                {formatDate(batch.dueDate, "d MMM yyyy")}
               </span>
-              <span className="flex items-center gap-2">
-                <span className="tabular text-muted-foreground">{formatMoney(entry.mine)}</span>
-                {batch ? (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 text-[10px]"
-                    disabled={undoPending}
-                    onClick={() => undo(entry.date, batch.id)}
-                  >
-                    Deshacer
-                  </Button>
-                ) : null}
-              </span>
-            </div>
+              <Badge tone="positive" className="px-1.5 py-0 text-[9px]">
+                {stillPending ? "Pagaste tu parte" : "Pagado"}
+              </Badge>
+            </span>
+            <span className="flex items-center gap-2">
+              <span className="tabular text-muted-foreground">{formatMoney(batch.amount)}</span>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-6 text-[10px]"
+                disabled={undoPending}
+                onClick={() => undo(batch.dueDate, batch.id)}
+              >
+                Deshacer
+              </Button>
+            </span>
+          </div>
           );
         })}
       </div>

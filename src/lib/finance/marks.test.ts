@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { buildSchedule, currentBalanceFromSchedule } from "./amortization";
-import { debtPaymentsInRange, type DebtLike } from "./calendar";
+import { debtPaymentsInRange, debtUserFraction, type DebtLike } from "./calendar";
 
 // Deuda de $900.000 en 3 cuotas sin interés, primera el 4-ene.
 function schedule() {
@@ -23,7 +23,7 @@ test("una cuota marcada como pagada baja el saldo aunque venza en el futuro", ()
     sched,
     "2026-12-25",
     900_000_000,
-    new Set(["2027-01-04"]),
+    new Map([["2027-01-04", 1]]),
   );
   assert.equal(pagada, 600_000_000, "pagar la cuota de enero por adelantado deja dos");
 });
@@ -36,7 +36,7 @@ test("el recorrido se detiene en la primera cuota no pagada (la amortización es
     sched,
     "2026-12-25",
     900_000_000,
-    new Set(["2027-03-04"]),
+    new Map([["2027-03-04", 1]]),
   );
   assert.equal(pagada, 900_000_000, "la marca aislada no consume nada");
 });
@@ -77,4 +77,38 @@ test("sin marcas, la proyección trae las tres cuotas", () => {
     schedule: sched,
   };
   assert.equal(debtPaymentsInRange(debt, "2026-12-25", "2027-12-31").length, 3);
+});
+
+test("pagar tu mitad de una cuota compartida deja la otra mitad debiéndose", () => {
+  const sched = schedule();
+  // Deuda 50 % de otra persona: tu fracción es 0,5.
+  const debt: DebtLike = {
+    id: 1,
+    name: "Prueba",
+    payment_day: 4,
+    start_date: "2026-12-20",
+    payment: 300_000_000,
+    currentBalance: 900_000_000,
+    payoffDate: "2027-03-04",
+    annual_rate_ea: 0,
+    schedule: sched,
+    shares: [{ share_pct: 50, share_amount: null }],
+  };
+  assert.equal(debtUserFraction(debt), 0.5);
+  const mine = new Map([["2027-01-04", 0.5]]);
+  const balance = currentBalanceFromSchedule(sched, "2026-12-25", 900_000_000, mine);
+  // Pagaste $150.000 de una cuota de $300.000: el capital baja solo por tu
+  // parte (la cuota es capital puro al 0 %), no la fila entera.
+  assert.equal(balance, 750_000_000, "la mitad de la otra persona sigue debiéndose");
+  // Y en la proyección esa fila ya no te cobra nada más a ti.
+  const events = debtPaymentsInRange(
+    { ...debt, paidFractions: mine, paidDates: [...mine.keys()] },
+    "2026-12-25",
+    "2027-12-31",
+  );
+  assert.deepEqual(
+    events.map((event) => event.date),
+    ["2027-02-04", "2027-03-04"],
+    "enero quedó completa de tu parte",
+  );
 });

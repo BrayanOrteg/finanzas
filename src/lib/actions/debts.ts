@@ -5,7 +5,7 @@ import { z } from "zod";
 import { db, lastId, tx } from "@/lib/db";
 import { debtUserFraction } from "@/lib/finance/calendar";
 import { todayISO } from "@/lib/finance/dates";
-import { getDebtOverview } from "@/lib/queries";
+import { getDebtOverview, getDebtShares } from "@/lib/queries";
 import type { ActionResult } from "@/lib/types";
 
 const debtSchema = z.object({
@@ -131,22 +131,27 @@ export async function deleteDebt(id: number): Promise<ActionResult> {
 }
 
 /* ------------------------------------------------------------------ */
-/* Pagar un corte: marca como pagadas TODAS las cuotas tuyas que vencen */
-/* en una fecha y registra el pago como movimiento(s) en la misma       */
-/* transacción. Una deuda 100 % ajena no entra (no sale plata tuya).    */
+/* ------------------------------------------------------------------ */
+/* Pagar un corte. Dos modos:                                          */
+/*  - 'mine': sale de tu bolsillo solo tu fracción (las partes ajenas  */
+/*    siguen debiéndose y siguen apareciendo).                         */
+/*  - 'all':  adelantas también la parte de las otras personas; queda  */
+/*    registrado como abono de cada una en su deuda compartida.        */
+/* Una deuda 100 % ajena nunca entra: de ahí no sale plata tuya.        */
 /* ------------------------------------------------------------------ */
 
 const paySchema = z.object({
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   fromAccountId: z.number().int().positive(),
+  mode: z.enum(["mine", "all"]).default("mine"),
 });
 
 export async function payDebtDueDate(
   input: z.input<typeof paySchema>,
-): Promise<ActionResult<{ marked: number; total: number }>> {
+): Promise<ActionResult<{ rows: number; total: number; mode: "mine" | "all" }>> {
   const parsed = paySchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: "Datos inválidos" };
-  const { dueDate, fromAccountId } = parsed.data;
+  const { dueDate, fromAccountId, mode } = parsed.data;
 
   const from = db
     .prepare("SELECT id, type FROM accounts WHERE id = ? AND archived = 0")
@@ -158,24 +163,44 @@ export async function payDebtDueDate(
   // getDebtOverview (no getDebtsWithMetrics): la fracción propia necesita las
   // `shares` de cada deuda, y solo el overview las trae.
   const due = getDebtOverview().items.flatMap((debt) => {
-    if (debt.paidDates.includes(dueDate)) return [];
     const row = debt.schedule.rows.find((item) => item.date === dueDate);
     if (!row || row.payment <= 0) return [];
-    const mine = Math.round(row.payment * debtUserFraction(debt));
-    if (mine <= 0) return [];
-    // ¿Dónde vive la deuda? Dentro de su tarjeta/crédito → transferencia a esa
-    // cuenta. Marque 'separate' o no tenga cuenta → es un gasto desde tu cuenta.
+    const fraction = debtUserFraction(debt);
+    // Una deuda 100 % ajena no entra ni en "todo el corte": de ahí no sale
+    // plata tuya. Para cubrirla, la otra persona te da su parte.
+    if (fraction <= 0) return [];
+    const mine = Math.round(row.payment * fraction);
+    // Lo que ya pagaste de esta fila (puede haber quedado a medias de un pago
+    // anterior de solo tu parte).
+    const already = Math.round(row.payment * (debt.paidFractions.get(dueDate) ?? 0));
+    const pendingMine = Math.max(0, mine - already);
+    const pendingAll = Math.max(0, row.payment - already);
+    const amount = mode === "all" ? pendingAll : pendingMine;
+    if (amount <= 0) return [];
     const inside =
       debt.account_id !== null && (debt.account_balance_mode ?? "auto") !== "separate";
-    return [{ debtId: debt.id, name: debt.name, mine, dest: inside ? debt.account_id : null }];
+    return [{
+      debtId: debt.id,
+      name: debt.name,
+      amount,
+      /** Lo que de esa fila le toca a otras personas (0 en deudas tuyas). */
+      theirs: Math.max(0, amount - pendingMine),
+      dest: inside ? debt.account_id : null,
+    }];
   });
   if (due.length === 0) {
-    return { ok: false, error: "No hay cuotas tuyas venciendo en esa fecha." };
+    return {
+      ok: false,
+      error:
+        mode === "all"
+          ? "No hay cuotas que puedas pagar en esa fecha."
+          : "No queda nada de tu parte en esa fecha.",
+    };
   }
 
   try {
     const total = tx(() => {
-      const sum = due.reduce((acc, item) => acc + item.mine, 0);
+      const sum = due.reduce((acc, item) => acc + item.amount, 0);
       const batch = db
         .prepare(
           `INSERT INTO debt_payment_batches (due_date, amount, from_account_id)
@@ -185,9 +210,45 @@ export async function payDebtDueDate(
       const batchId = lastId(batch);
 
       const mark = db.prepare(
-        "INSERT INTO debt_paid_marks (debt_id, due_date, batch_id) VALUES (?, ?, ?)",
+        "INSERT INTO debt_paid_marks (debt_id, due_date, batch_id, paid_amount) VALUES (?, ?, ?, ?)",
       );
-      for (const item of due) mark.run(item.debtId, dueDate, batchId);
+
+      // En modo 'all' el excedente sobre tu fracción es la parte ajena que
+      // adelantaste: se reparte entre las personas de la deuda como abono suyo,
+      // así su saldo baja y el tuyo no queda inflado. La fila queda entera.
+      const sharesByDebt = new Map<number, Array<{ id: number; weight: number }>>();
+      for (const share of getDebtShares()) {
+        if (!share.debt_id) continue;
+        const list = sharesByDebt.get(share.debt_id) ?? [];
+        list.push({ id: share.id, weight: share.share_amount ?? share.share_pct ?? 0 });
+        sharesByDebt.set(share.debt_id, list);
+      }
+      const insertSharePay = db.prepare(
+        `INSERT INTO debt_share_payments (share_id, date, amount, batch_id, notes)
+         VALUES (?, ?, ?, ?, ?)`,
+      );
+      for (const item of due) {
+        // `amount` es lo que sale de tu bolsillo en este lote: tu fracción de la
+        // fila (modo "mi parte") o la cuota completa (modo "todo").
+        mark.run(item.debtId, dueDate, batchId, item.amount);
+        const shares = sharesByDebt.get(item.debtId) ?? [];
+        if (mode !== "all" || item.theirs <= 0 || shares.length === 0) continue;
+        const weightTotal = shares.reduce((sum, share) => sum + share.weight, 0);
+        for (const share of shares) {
+          const part =
+            weightTotal > 0
+              ? Math.round((item.theirs * share.weight) / weightTotal)
+              : Math.round(item.theirs / shares.length);
+          if (part <= 0) continue;
+          insertSharePay.run(
+            share.id,
+            todayISO(),
+            part,
+            batchId,
+            `Parte adelantada por ti en el corte del ${dueDate}`,
+          );
+        }
+      }
 
       // Un movimiento por destino: las deudas dentro de una tarjeta se pagan
       // transfiriendo a ESA tarjeta; el resto es gasto. Así el saldo del banco
@@ -195,7 +256,7 @@ export async function payDebtDueDate(
       const byDest = new Map<number | null, { sum: number; names: string[] }>();
       for (const item of due) {
         const group = byDest.get(item.dest) ?? { sum: 0, names: [] };
-        group.sum += item.mine;
+        group.sum += item.amount;
         group.names.push(item.name);
         byDest.set(item.dest, group);
       }
@@ -222,7 +283,7 @@ export async function payDebtDueDate(
     });
 
     revalidatePath("/", "layout");
-    return { ok: true, data: { marked: due.length, total } };
+    return { ok: true, data: { rows: due.length, total, mode } };
   } catch (error) {
     console.error(error);
     return { ok: false, error: "No se pudo registrar el pago" };

@@ -201,6 +201,8 @@ CREATE TABLE IF NOT EXISTS debt_share_payments (
   -- Cuenta donde entró la plata: la tarjeta o una cuenta tuya.
   account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
   transaction_id INTEGER REFERENCES transactions(id) ON DELETE SET NULL,
+  -- Lote de "pagar corte" que adelantó esta parte: se borra con él al deshacer.
+  batch_id INTEGER REFERENCES debt_payment_batches(id) ON DELETE CASCADE,
   notes TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -218,11 +220,16 @@ CREATE TABLE IF NOT EXISTS debt_payment_batches (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Un pago por cuota: `paid_amount` es la plata que salió de tu bolsillo para
+-- esa fila. Puede ser tu fracción (deuda compartida) o la cuota completa si
+-- adelantaste la parte de otra persona. Varias filas por (deuda, fecha) si
+-- pagaste en dos lotes: cada lote borra solo lo suyo al deshacerse.
 CREATE TABLE IF NOT EXISTS debt_paid_marks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   debt_id INTEGER NOT NULL REFERENCES debts(id) ON DELETE CASCADE,
   due_date TEXT NOT NULL,
   batch_id INTEGER REFERENCES debt_payment_batches(id) ON DELETE CASCADE,
-  PRIMARY KEY (debt_id, due_date)
+  paid_amount INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_debt_paid_marks_debt ON debt_paid_marks (debt_id);

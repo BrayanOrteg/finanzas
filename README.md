@@ -138,16 +138,20 @@ Secuencia que se puede verificar sola:
 
 ### Pagar un corte de una vez
 
-En **Deudas → Pagos por fecha**, cada fecha de vencimiento tiene **"Pagar este corte"**: marca
-como pagadas **todas las cuotas tuyas** que vencen ese día y registra el pago en un solo
-movimiento (transferencia a la tarjeta, o gasto si la deuda es aparte). Sin eso, pagar el corte
-te castigaba dos veces: la transferencia bajaba tu líquido y las cuotas seguían restándose en la
-proyección, además de disparar el aviso rojo de "saldo insuficiente".
+En **Deudas → Pagos por fecha**, cada fecha de vencimiento tiene **Pagar corte**, con dos formas:
 
-- La parte de otras personas **no** se paga acá: se registra con sus abonos, como siempre.
+- **Pagar mi parte**: sale de tu bolsillo solo tu fracción de cada cuota. En una deuda que
+  compartes, la parte de la otra persona **sigue debiéndose y sigue apareciendo**; no se le
+  perdona por pagar tu mitad.
+- **Pagar todo**: adelantas también lo de los demás. Queda registrado como **abono de cada
+  persona** en su deuda compartida, así que su saldo baja y el tuyo no queda inflado.
+
+Sin esto, pagar el corte te castigaba dos veces: la transferencia bajaba tu líquido y las cuotas
+seguían restándose en la proyección, además de disparar el aviso rojo de "saldo insuficiente".
+
 - Una deuda 100 % ajena no entra (de ahí no sale plata tuya).
-- Lo que pagaste queda con `✓` y el total tachado; la fecha se mueve a un grupo "Pagado" con
-  **Deshacer**, que borra las marcas y el movimiento en la misma transacción.
+- Lo que pagaste queda como lote con **Deshacer**, que borra marcas, movimiento y abonos en una
+  sola transacción.
 - El saldo de la deuda baja aunque la cuota venza en el futuro: pagaste, ya no lo debés.
 
 ### Normativa colombiana

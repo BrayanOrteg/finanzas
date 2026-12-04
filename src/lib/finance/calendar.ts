@@ -82,8 +82,10 @@ export type DebtLike = {
   schedule?: { rows: Array<{ date: string; payment: number }> };
   /** Partes asignadas a otras personas. */
   shares?: Array<{ share_pct: number | null; share_amount: number | null }>;
-  /** Fechas de cuota que ya pagaste ("pagar este corte"). */
+  /** Fechas de cuota pagadas y la fracción de cada una que salió de tu bolsillo. */
   paidDates?: readonly string[];
+  /** Lo mismo que `paidDates`, pero con la fracción (0–1) de cada cuota. */
+  paidFractions?: ReadonlyMap<string, number>;
 };
 
 export type WishlistLike = {
@@ -236,7 +238,10 @@ export function recurringOccurrences(
  * Fracción de la cuota que te corresponde: se descuenta lo asignado a otras
  * personas (porcentaje o monto sobre el total del cronograma).
  */
-export function debtUserFraction(debt: DebtLike): number {
+export function debtUserFraction(debt: {
+  shares?: Array<{ share_pct: number | null; share_amount: number | null }>;
+  schedule?: { rows: Array<{ payment: number }> };
+}): number {
   const shares = debt.shares ?? [];
   if (shares.length === 0) return 1;
   const totalToPay =
@@ -264,14 +269,18 @@ export function debtPaymentsInRange(
   // Si la deuda ya trae su cronograma (con el ciclo de la tarjeta), esas son
   // las fechas reales de cada cuota.
   const fraction = debtUserFraction(debt);
+  const paidRows = debt.paidFractions ?? new Map<string, number>();
   const paid = new Set(debt.paidDates ?? []);
   if (debt.schedule?.rows.length) {
     return debt.schedule.rows
-      .filter((row) => row.date >= fromISO && row.date <= last && !paid.has(row.date))
-      .map((row) => ({
-        date: row.date,
-        amount: Math.round(row.payment * fraction),
-      }))
+      .filter((row) => row.date >= fromISO && row.date <= last)
+      .map((row) => {
+        // Lo que todavía te toca de esa fila: tu fracción menos lo ya pagado.
+        // Si adelantaste la parte de otra persona, no queda nada por cobrar.
+        const mine = Math.round(row.payment * fraction);
+        const already = Math.round(row.payment * (paidRows.get(row.date) ?? (paid.has(row.date) ? 1 : 0)));
+        return { date: row.date, amount: Math.max(0, mine - already) };
+      })
       .filter((row) => row.amount > 0);
   }
 

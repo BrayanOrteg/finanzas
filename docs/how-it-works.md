@@ -327,17 +327,30 @@ completa porque el banco evalúa la deuda a tu nombre.
 ### Cuotas pagadas (`debt_paid_marks` / `debt_payment_batches`)
 
 El cronograma de una deuda es **proyección**: sus filas no tienen estado. Cuando pagás un corte,
-la app guarda la fecha vencida en `debt_paid_marks` (clave: deuda + fecha) y el lote en
-`debt_payment_batches`. Dos consecuencias, ambas intencionales:
+la app guarda en `debt_paid_marks` cuánto salió de **tu bolsillo** para esa fila (`paid_amount`,
+varias filas por deuda y fecha si pagaste en varios lotes) y el lote en `debt_payment_batches`.
 
-- `debtPaymentsInRange` salta esas fechas → calendario, plan de compras, "pendiente hasta la
-  nómina" y proyección dejan de contarlas **sin tocar el cronograma** (nada se reescribe).
-- `currentBalanceFromSchedule` las consume → tu saldo baja aunque la cuota venza en el futuro.
-  El recorrido se detiene en la primera cuota **no** pagada: la amortización es secuencial, no se
-  puede consumir la fila 7 sin la 6.
+`paid_amount` no es un sí/no: es una **fracción de la cuota**. Si la cuota es $178.000 y es mitad
+de tu mamá, pagar tu parte guarda $89.000 → 50 %. Eso arregla el bug de marcar la fila entera,
+que le perdonaba a la otra persona su mitad. Consecuencias:
 
-El movimiento que se crea lleva `transactions.payment_batch_id`. "Deshacer" borra el lote y la
-cascada se lleva marcas y movimiento; la deuda no se toca.
+- `debtPaymentsInRange` resta esa fracción a tu parte de cada fila → calendario, plan de compras,
+  "pendiente hasta la nómina" y proyección dejan de contar lo pagado **sin tocar el cronograma**.
+- `currentBalanceFromSchedule` baja el saldo solo por la fracción pagada, y se detiene en la
+  primera fila sin terminar de pagar: la amortización es secuencial, no se puede consumir la
+  fila 7 sin la 6.
+
+Dos modos de pagar un corte:
+
+| Modo | Qué marca | Qué mueve |
+|---|---|---|
+| **Mi parte** | tu fracción de cada cuota | solo tu plata; la parte ajena sigue debiéndose y sigue apareciendo |
+| **Todo el corte** | la fila entera (100 %) | marca la cuota completa y registra la parte ajena como **abono** de esa persona en `debt_share_payments` |
+
+Una deuda 100 % ajena nunca entra: de ahí no sale plata tuya. El movimiento lleva
+`transactions.payment_batch_id`, y los abonos del modo "todo" llevan
+`debt_share_payments.batch_id`. "Deshacer" borra el lote y la cascada se lleva marcas, movimiento
+y abonos; la deuda no se toca.
 
 ### Compras del plan registradas como deuda
 

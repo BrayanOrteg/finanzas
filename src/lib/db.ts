@@ -64,6 +64,7 @@ function migrate(database: DatabaseSync) {
     ["family_entries", "counted_in_account", "INTEGER NOT NULL DEFAULT 0"],
     ["wishlist_items", "purchased_debt_id", "INTEGER REFERENCES debts(id) ON DELETE SET NULL"],
     ["transactions", "payment_batch_id", "INTEGER REFERENCES debt_payment_batches(id) ON DELETE CASCADE"],
+    ["debt_share_payments", "batch_id", "INTEGER REFERENCES debt_payment_batches(id) ON DELETE CASCADE"],
   ];
 
   for (const [table, column, definition] of additions) {
@@ -73,6 +74,31 @@ function migrate(database: DatabaseSync) {
     if (!columns.some((item) => item.name === column)) {
       database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
     }
+  }
+
+  // `debt_paid_marks` pasó de "fila pagada" (PK deuda+fecha) a "cuánto pagaste
+  // de esa fila": sin el monto, marcar tu mitad de una deuda compartida daba
+  // por pagada también la del otro. Hay que recrear la tabla porque SQLite no
+  // puede cambiar la llave primaria.
+  const markColumns = database
+    .prepare("PRAGMA table_info(debt_paid_marks)")
+    .all() as unknown as Array<{ name: string }>;
+  if (!markColumns.some((item) => item.name === "paid_amount")) {
+    database.exec(`
+      DROP INDEX IF EXISTS idx_debt_paid_marks_debt;
+      ALTER TABLE debt_paid_marks RENAME TO debt_paid_marks_old;
+      CREATE TABLE debt_paid_marks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        debt_id INTEGER NOT NULL REFERENCES debts(id) ON DELETE CASCADE,
+        due_date TEXT NOT NULL,
+        batch_id INTEGER REFERENCES debt_payment_batches(id) ON DELETE CASCADE,
+        paid_amount INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO debt_paid_marks (debt_id, due_date, batch_id, paid_amount)
+        SELECT debt_id, due_date, batch_id, 0 FROM debt_paid_marks_old;
+      DROP TABLE debt_paid_marks_old;
+      CREATE INDEX idx_debt_paid_marks_debt ON debt_paid_marks (debt_id);
+    `);
   }
 
   // Columna de una versión previa, reemplazada por account_balance_mode.
