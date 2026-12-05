@@ -110,13 +110,13 @@ export function SharePaymentDialog({
         {trigger ?? (
           <Button variant="outline" size="sm" className="h-7 text-[10px]">
             <HandCoins className="h-3 w-3" />
-            Abonar
+            Me pagó
           </Button>
         )}
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Abono de {share.member_name ?? "familiar"}</DialogTitle>
+          <DialogTitle>Pago de {share.member_name ?? "familiar"}</DialogTitle>
           <DialogDescription>
             {share.debt_name ?? share.account_name ?? "Deuda compartida"} · pendiente{" "}
             {formatMoney(share.pending ?? 0)}

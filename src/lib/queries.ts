@@ -776,6 +776,22 @@ export type DebtOverview = {
   /** Lotes de "pagar este corte" (badge de pagado y deshacer). */
   paidBatches: Array<{ id: number; dueDate: string; amount: number }>;
   /**
+   * Historial: cada cuota pagada, con su deuda, la fecha y cuánto salió de tu
+   * bolsillo. Incluye las que ya vencieron y las que pagaste por adelantado.
+   */
+  paidHistory: Array<{
+    debtId: number;
+    debtName: string;
+    dueDate: string;
+    /** Lo que salió de tu bolsillo por esa cuota. */
+    paid: number;
+    /** Cuota completa según el cronograma. */
+    total: number;
+    batchId: number | null;
+    /** Si la cuota seguía pendiente cuando la pagaste (pago adelantado). */
+    advance: boolean;
+  }>;
+  /**
    * El saldo de la cuenta no alcanza a cubrir los planes de pago registrados
    * dentro de ella: falta el movimiento de alguna compra (o esa deuda no es de
    * esta tarjeta). La app cuenta la plata una sola vez, así que manda el saldo
@@ -1240,7 +1256,40 @@ export function getDebtOverview(asOf = todayISO()): DebtOverview {
     paidBatches: all<{ id: number; due_date: string; amount: number }>(
       "SELECT id, due_date, amount FROM debt_payment_batches ORDER BY due_date DESC",
     ).map((row) => ({ id: row.id, dueDate: row.due_date, amount: row.amount })),
+    paidHistory: buildPaidHistory(items, asOf),
   };
+}
+
+/**
+ * Historial de cuotas pagadas. Sale de las marcas con monto (no de los lotes):
+ * un lote puede cubrir varias deudas y una deuda puede pagarse en dos lotes.
+ * `advance` distingue lo pagado antes de vencer, que es lo que interesa revisar.
+ */
+function buildPaidHistory(
+  items: DebtOverviewItem[],
+  asOf: string,
+): DebtOverview["paidHistory"] {
+  const rows = all<{ debt_id: number; due_date: string; paid_amount: number; batch_id: number | null }>(
+    "SELECT debt_id, due_date, paid_amount, batch_id FROM debt_paid_marks",
+  );
+  const byId = new Map(items.map((item) => [item.id, item]));
+  return rows
+    .map((row) => {
+      const debt = byId.get(row.debt_id);
+      if (!debt || row.paid_amount <= 0) return null;
+      const scheduleRow = debt.schedule.rows.find((item) => item.date === row.due_date);
+      return {
+        debtId: row.debt_id,
+        debtName: debt.name,
+        dueDate: row.due_date,
+        paid: row.paid_amount,
+        total: scheduleRow?.payment ?? row.paid_amount,
+        batchId: row.batch_id,
+        advance: row.due_date > asOf,
+      };
+    })
+    .filter((row): row is NonNullable<typeof row> => row !== null)
+    .sort((a, b) => b.dueDate.localeCompare(a.dueDate) || a.debtName.localeCompare(b.debtName));
 }
 
 function overviewItemsById(

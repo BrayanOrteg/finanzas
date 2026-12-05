@@ -172,11 +172,9 @@ function DebtEquation({ overview }: { overview: DebtOverview }) {
 function UpcomingPayments({
   items,
   accounts,
-  paidBatches,
 }: {
   items: DebtOverviewItem[];
   accounts: Account[];
-  paidBatches: DebtOverview["paidBatches"];
 }) {
   const [showAll, setShowAll] = useState(false);
   const [undoPending, startUndo] = useTransition();
@@ -250,7 +248,7 @@ function UpcomingPayments({
     });
   }
 
-  if (dates.length === 0 && paidBatches.length === 0) return null;
+  if (dates.length === 0) return null;
   const unpaid = dates;
   const visible = showAll ? unpaid : unpaid.slice(0, 6);
 
@@ -308,38 +306,6 @@ function UpcomingPayments({
             </div>
           </details>
         ))}
-        {/* Todos los lotes: un pago de solo tu parte deja la cuota ajena
-            pendiente, pero el movimiento se debe poder deshacer igual. */}
-        {paidBatches.slice(0, showAll ? undefined : 2).map((batch) => {
-          const stillPending = dates.some((entry) => entry.date === batch.dueDate);
-          return (
-          <div
-            key={batch.id}
-            className="flex flex-wrap items-center justify-between gap-2 py-2 text-[11px]"
-          >
-            <span className="flex min-w-0 items-center gap-1.5">
-              <span className="font-medium capitalize text-muted-foreground">
-                {formatDate(batch.dueDate, "d MMM yyyy")}
-              </span>
-              <Badge tone="positive" className="px-1.5 py-0 text-[9px]">
-                {stillPending ? "Pagaste tu parte" : "Pagado"}
-              </Badge>
-            </span>
-            <span className="flex items-center gap-2">
-              <span className="tabular text-muted-foreground">{formatMoney(batch.amount)}</span>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-6 text-[10px]"
-                disabled={undoPending}
-                onClick={() => undo(batch.dueDate, batch.id)}
-              >
-                Deshacer
-              </Button>
-            </span>
-          </div>
-          );
-        })}
       </div>
       {unpaid.length > 6 ? (
         <Button
@@ -349,6 +315,83 @@ function UpcomingPayments({
           onClick={() => setShowAll((current) => !current)}
         >
           {showAll ? "Ver menos" : `Ver todos (${unpaid.length} fechas)`}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Historial de cuotas pagadas. Lo pagado por adelantado se separa del resto:
+ * es lo que se revisa cuando el saldo del banco no cuadra.
+ */
+function PaidHistory({ history }: { history: DebtOverview["paidHistory"] }) {
+  const [showAll, setShowAll] = useState(false);
+  if (history.length === 0) return null;
+  const advance = history.filter((row) => row.advance);
+  const past = history.filter((row) => !row.advance);
+  const groups: Array<{ title: string; hint: string; rows: typeof history }> = [
+    { title: "Pagado por adelantado", hint: "Cuotas que aún no vencían cuando las pagaste.", rows: advance },
+    { title: "Cuotas vencidas y pagadas", hint: "Ya vencieron y salieron de tu bolsillo.", rows: past },
+  ];
+  const visible = (rows: typeof history) => (showAll ? rows : rows.slice(0, 6));
+  const total = history.reduce((sum, row) => sum + row.total, 0);
+
+  return (
+    <div className="rounded-2xl border border-border bg-card/70 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <p className="text-sm font-semibold">Historial de cuotas pagadas</p>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">
+            Cuotas ya pagadas, con su deuda y su fecha. El monto de la derecha es tu parte; el
+            de la izquierda en gris, la cuota completa del banco.
+          </p>
+        </div>
+        <span className="tabular shrink-0 text-[11px] font-medium">{formatMoney(total)}</span>
+      </div>
+      <div className="mt-3 flex flex-col gap-3">
+        {groups.map((group) =>
+          group.rows.length === 0 ? null : (
+            <div key={group.title}>
+              <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                {group.title}
+              </p>
+              <p className="text-[10px] text-muted-foreground">{group.hint}</p>
+              <div className="mt-1.5 flex flex-col divide-y divide-border/60">
+                {visible(group.rows).map((row) => (
+                  <div
+                    key={`${row.debtId}-${row.dueDate}`}
+                    className="flex items-center justify-between gap-2 py-1.5 text-[11px]"
+                  >
+                    <span className="flex min-w-0 items-baseline gap-2">
+                      <span className="tabular shrink-0 text-muted-foreground">
+                        {formatDate(row.dueDate, "d MMM yy")}
+                      </span>
+                      <span className="min-w-0 truncate">{row.debtName}</span>
+                    </span>
+                    <span className="flex shrink-0 items-baseline gap-2">
+                      {row.paid < row.total ? (
+                        <span className="tabular text-[10px] text-muted-foreground">
+                          de {formatMoney(row.total)}
+                        </span>
+                      ) : null}
+                      <span className="tabular font-medium">{formatMoney(row.paid)}</span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ),
+        )}
+      </div>
+      {history.length > 12 ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="mt-2 h-7 text-[10px]"
+          onClick={() => setShowAll((current) => !current)}
+        >
+          {showAll ? "Ver menos" : `Ver todo el historial (${history.length})`}
         </Button>
       ) : null}
     </div>
@@ -476,7 +519,8 @@ export function DebtsBoard({
 
       <DebtEquation overview={overview} />
 
-      <UpcomingPayments items={overview.items} accounts={accounts} paidBatches={overview.paidBatches} />
+      <UpcomingPayments items={overview.items} accounts={accounts} />
+      <PaidHistory history={overview.paidHistory} />
 
       {overview.overSubscribed.length > 0 ? (
         <div className="flex flex-col gap-2 rounded-2xl border border-negative/30 bg-negative/5 p-4">
