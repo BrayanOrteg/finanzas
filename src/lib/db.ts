@@ -65,6 +65,10 @@ function migrate(database: DatabaseSync) {
     ["wishlist_items", "purchased_debt_id", "INTEGER REFERENCES debts(id) ON DELETE SET NULL"],
     ["transactions", "payment_batch_id", "INTEGER REFERENCES debt_payment_batches(id) ON DELETE CASCADE"],
     ["debt_share_payments", "batch_id", "INTEGER REFERENCES debt_payment_batches(id) ON DELETE CASCADE"],
+    ["debt_shares", "pay_mode", "TEXT NOT NULL DEFAULT 'manual'"],
+    ["debt_shares", "auto_since", "TEXT"],
+    ["debt_share_payments", "due_date", "TEXT"],
+    ["debt_share_payments", "card_transaction_id", "INTEGER REFERENCES transactions(id) ON DELETE SET NULL"],
   ];
 
   for (const [table, column, definition] of additions) {
@@ -74,6 +78,23 @@ function migrate(database: DatabaseSync) {
     if (!columns.some((item) => item.name === column)) {
       database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
     }
+  }
+
+  // Los abonos viejos no decían cómo llegó la plata: se deduce de la cuenta.
+  const paymentColumns = database
+    .prepare("PRAGMA table_info(debt_share_payments)")
+    .all() as unknown as Array<{ name: string }>;
+  if (!paymentColumns.some((item) => item.name === "method")) {
+    database.exec(`
+      ALTER TABLE debt_share_payments ADD COLUMN method TEXT NOT NULL DEFAULT 'direct';
+      UPDATE debt_share_payments SET method = 'prior' WHERE account_id IS NULL;
+      UPDATE debt_share_payments SET method = 'account'
+        WHERE account_id IS NOT NULL AND account_id <> COALESCE((
+          SELECT COALESCE(s.account_id, d.account_id) FROM debt_shares s
+          LEFT JOIN debts d ON d.id = s.debt_id
+          WHERE s.id = debt_share_payments.share_id
+        ), account_id);
+    `);
   }
 
   // `debt_paid_marks` pasó de "fila pagada" (PK deuda+fecha) a "cuánto pagaste

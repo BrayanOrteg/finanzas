@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db, lastId, tx } from "@/lib/db";
+import { postAutoShares } from "@/lib/share-payments";
 import { nextSalaryDate } from "@/lib/finance/calendar";
 import { addFrequency, addMonthsISO, clampDayOfMonth, todayISO } from "@/lib/finance/dates";
 import { getSettings } from "@/lib/queries";
@@ -48,10 +49,51 @@ export async function saveRecurringRule(
   if (data.type === "transfer" && !data.toAccountId) {
     return { ok: false, error: "Selecciona la cuenta destino" };
   }
-  const nextRun = firstRun(data.startDate, data.frequency, data.dayOfMonth);
+  let nextRun = firstRun(data.startDate, data.frequency, data.dayOfMonth);
 
   try {
     if (data.id) {
+      // Editar la regla no puede devolver la próxima fecha a una que ya se
+      // registró: el siguiente arranque duplicaría ese movimiento.
+      const previous = db
+        .prepare(
+          `SELECT start_date, frequency, interval_count, day_of_month, next_run,
+             (SELECT MAX(date) FROM transactions WHERE recurring_id = r.id) AS last_posted
+           FROM recurring_rules r WHERE id = ?`,
+        )
+        .get(data.id) as
+        | {
+            start_date: string;
+            frequency: string;
+            interval_count: number;
+            day_of_month: number | null;
+            next_run: string;
+            last_posted: string | null;
+          }
+        | undefined;
+      if (
+        previous &&
+        previous.start_date === data.startDate &&
+        previous.frequency === data.frequency &&
+        previous.interval_count === data.intervalCount &&
+        previous.day_of_month === (data.dayOfMonth ?? null)
+      ) {
+        nextRun = previous.next_run;
+      }
+      // En reglas mensuales basta con que ese mes ya esté registrado: mover el
+      // día del 27 al 30 no debe cobrar noviembre dos veces.
+      const posted = previous?.last_posted ?? null;
+      const alreadyPosted = (date: string) =>
+        posted !== null &&
+        (data.frequency === "monthly"
+          ? date.slice(0, 7) <= posted.slice(0, 7)
+          : date <= posted);
+      for (let guard = 0; alreadyPosted(nextRun) && guard < 3000; guard += 1) {
+        nextRun = addFrequency(nextRun, data.frequency, data.intervalCount);
+        if (data.frequency === "monthly" && data.dayOfMonth) {
+          nextRun = clampDayOfMonth(nextRun, data.dayOfMonth);
+        }
+      }
       db.prepare(
         `UPDATE recurring_rules SET name = ?, type = ?, amount = ?, account_id = ?, to_account_id = ?,
           category_id = ?, frequency = ?, interval_count = ?, day_of_month = ?, start_date = ?,
@@ -358,5 +400,15 @@ export async function autoPostDue(): Promise<
     // Crear la regla no puede impedir registrar lo ya pendiente.
     console.error(error);
   }
-  return postDueRecurring();
+  const result = await postDueRecurring();
+  let shareLabels: string[] = [];
+  try {
+    shareLabels = postAutoShares();
+  } catch (error) {
+    console.error(error);
+  }
+  if (shareLabels.length === 0) return result;
+  revalidatePath("/", "layout");
+  const labels = [...(result.ok ? (result.data?.labels ?? []) : []), ...shareLabels];
+  return { ok: true, data: { posted: labels.length, labels } };
 }

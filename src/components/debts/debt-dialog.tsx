@@ -285,16 +285,11 @@ export function DebtDialog({
   const previewBalance = previewSchedule
     ? currentBalanceFromSchedule(previewSchedule, todayISO(), principalCents)
     : 0;
-  // Lo que falta por pagar: saldo actual + intereses futuros. Las cuotas ya
-  // pagadas no se le cobran a la persona a la que se asigna la deuda.
-  const remainingInterest = previewSchedule
-    ? previewSchedule.rows
-        .filter((row) => row.date > todayISO())
-        .reduce((sum, row) => sum + row.interest, 0)
-    : 0;
-  const remainingToPay =
+  // Base del reparto: la deuda completa (capital + intereses), igual que el
+  // servidor. Las cuotas vencidas al asignar la parte se anotan como pagadas.
+  const obligation =
     previewSchedule !== null
-      ? previewBalance + remainingInterest
+      ? previewSchedule.rows.reduce((sum, row) => sum + row.payment, 0)
       : suggested * termNumber;
 
   // Reparto entre otras personas (porcentaje o monto).
@@ -304,14 +299,14 @@ export function DebtDialog({
   };
   const assignedAmount = shareRows.reduce((sum, row) => {
     if (shareUnit === "pct") {
-      return sum + Math.round((parsePct(row.value) / 100) * remainingToPay);
+      return sum + Math.round((parsePct(row.value) / 100) * obligation);
     }
     return sum + (parseAmountToCents(row.value) ?? 0);
   }, 0);
-  const myShareAmount = Math.max(0, remainingToPay - assignedAmount);
+  const myShareAmount = Math.max(0, obligation - assignedAmount);
   const mySharePct =
-    remainingToPay > 0 ? Math.max(0, (myShareAmount / remainingToPay) * 100) : 100;
-  const shareOverflow = remainingToPay > 0 ? assignedAmount > remainingToPay + 1 : false;
+    obligation > 0 ? Math.max(0, (myShareAmount / obligation) * 100) : 100;
+  const shareOverflow = obligation > 0 ? assignedAmount > obligation + 1 : false;
 
   function addShareRow() {
     setShareRows((current) => [...current, { memberId: "", value: "" }]);
@@ -329,15 +324,15 @@ export function DebtDialog({
           const pct = parsePct(row.value);
           return {
             ...row,
-            value: remainingToPay > 0 ? centsToInput(Math.round((pct / 100) * remainingToPay)) : "",
+            value: obligation > 0 ? centsToInput(Math.round((pct / 100) * obligation)) : "",
           };
         }
         const cents = parseAmountToCents(row.value) ?? 0;
         return {
           ...row,
           value:
-            remainingToPay > 0
-              ? String(Math.round((cents / remainingToPay) * 1000) / 10)
+            obligation > 0
+              ? String(Math.round((cents / obligation) * 1000) / 10)
               : "",
         };
       }),
@@ -852,7 +847,7 @@ export function DebtDialog({
                 <span className="text-muted-foreground">Tu parte</span>
                 <span className="tabular font-medium text-primary">
                   {mySharePct.toFixed(1)}%
-                  {remainingToPay > 0 ? ` · ${formatMoney(myShareAmount)}` : ""}
+                  {obligation > 0 ? ` · ${formatMoney(myShareAmount)}` : ""}
                 </span>
               </div>
               {assignedAmount > 0 ? (
@@ -860,7 +855,7 @@ export function DebtDialog({
                   <span className="text-muted-foreground">Otras personas</span>
                   <span className="tabular font-medium">
                     {(100 - mySharePct).toFixed(1)}%
-                    {remainingToPay > 0 ? ` · ${formatMoney(assignedAmount)}` : ""}
+                    {obligation > 0 ? ` · ${formatMoney(assignedAmount)}` : ""}
                   </span>
                 </div>
               ) : null}

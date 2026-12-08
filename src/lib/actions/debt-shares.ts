@@ -3,8 +3,11 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db, lastId, tx } from "@/lib/db";
+import { todayISO } from "@/lib/finance/dates";
+import { scheduleObligation, shareTotal } from "@/lib/finance/shares";
 import { getAccounts, getDebtShares, getDebts, getDebtsWithMetrics } from "@/lib/queries";
-import type { ActionResult } from "@/lib/types";
+import { deleteShareMovements, insertSharePayment, passToCard } from "@/lib/share-payments";
+import type { ActionResult, DebtShare } from "@/lib/types";
 
 const sharesSchema = z.object({
   memberId: z.number().int().positive(),
@@ -49,18 +52,16 @@ export async function setDebtShares(
     return { ok: false, error: "Las partes suman más del 100 %" };
   }
 
-  // Lo que falta por pagar de la deuda (saldo actual + intereses futuros)
-  // para validar que las partes no superen lo pendiente.
+  // Las partes se calculan sobre la obligación completa (capital + intereses),
+  // igual que en getDebtShares.
   const metric = getDebtsWithMetrics().find((item) => item.id === debtId);
-  const remainingToPay = metric
-    ? metric.currentBalance + metric.remainingInterest
-    : 0;
+  const obligation = metric ? scheduleObligation(metric.schedule) : 0;
   const assignedTotal = shares.reduce((sum, share) => {
     if (share.amount && share.amount > 0) return sum + share.amount;
-    return sum + Math.round(((share.pct ?? 0) / 100) * remainingToPay);
+    return sum + Math.round(((share.pct ?? 0) / 100) * obligation);
   }, 0);
-  if (remainingToPay > 0 && assignedTotal > remainingToPay + 1) {
-    return { ok: false, error: "Las partes superan lo que falta por pagar" };
+  if (obligation > 0 && assignedTotal > obligation + 1) {
+    return { ok: false, error: "Las partes superan el total de la deuda" };
   }
 
   const existing = db
@@ -84,7 +85,20 @@ export async function setDebtShares(
           const result = db.prepare(
             "INSERT INTO debt_shares (debt_id, member_id, share_pct, share_amount) VALUES (?, ?, ?, ?)",
           ).run(debtId, share.memberId, pct, amount);
-          keep.add(lastId(result));
+          const shareId = lastId(result);
+          keep.add(shareId);
+          // Cuotas que ya habían vencido al asignar la parte: no se le cobran.
+          // Quedan anotadas en el historial y se pueden borrar si no las pagó.
+          // Las que pagaste tú completas sí te las debe (son un adelanto).
+          const total = shareTotal({ share_pct: pct, share_amount: amount }, obligation);
+          for (const row of metric?.schedule.rows ?? []) {
+            const due = Math.round((row.payment * total) / obligation);
+            if (row.date >= todayISO() || due <= 0 || metric?.paidFractions.has(row.date)) continue;
+            db.prepare(
+              `INSERT INTO debt_share_payments (share_id, date, amount, method, due_date, notes)
+               VALUES (?, ?, ?, 'prior', ?, 'Cuota anterior a registrar su parte')`,
+            ).run(shareId, row.date, due, row.date);
+          }
         }
       }
       for (const row of existing) {
@@ -92,12 +106,7 @@ export async function setDebtShares(
         // Al quitar a la persona se borran sus abonos y los movimientos que
         // creó la app (la cuenta vuelve al saldo anterior). La confirmación
         // la hace la interfaz antes de guardar.
-        db.prepare(
-          `DELETE FROM transactions WHERE id IN (
-            SELECT transaction_id FROM debt_share_payments
-            WHERE share_id = ? AND transaction_id IS NOT NULL
-          )`,
-        ).run(row.id);
+        deleteShareMovements("s.id = ?", row.id);
         db.prepare("DELETE FROM debt_shares WHERE id = ?").run(row.id);
       }
     });
@@ -162,12 +171,7 @@ export async function setAccountShares(
       }
       for (const row of existing) {
         if (keep.has(row.id)) continue;
-        db.prepare(
-          `DELETE FROM transactions WHERE id IN (
-            SELECT transaction_id FROM debt_share_payments
-            WHERE share_id = ? AND transaction_id IS NOT NULL
-          )`,
-        ).run(row.id);
+        deleteShareMovements("s.id = ?", row.id);
         db.prepare("DELETE FROM debt_shares WHERE id = ?").run(row.id);
       }
     });
@@ -180,14 +184,26 @@ export async function setAccountShares(
   return { ok: true };
 }
 
+const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
 const paymentSchema = z.object({
   shareId: z.number().int().positive(),
-  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  date: dateSchema,
   amount: z.number().int().positive("El abono debe ser mayor a cero"),
+  method: z.enum(["direct", "account", "offset", "prior"]),
   accountId: z.number().int().positive().nullable().optional(),
-  createMovement: z.boolean().default(true),
+  /** Cuota que cierra; null = abono libre. */
+  dueDate: dateSchema.nullable().optional(),
+  /** Cuenta desde la que ya pagaste la tarjeta con esta plata. */
+  cardPaidFrom: z.number().int().positive().nullable().optional(),
   notes: z.string().max(300).nullable().optional(),
 });
+
+function isLiquidAccount(id: number): boolean {
+  return getAccounts().some(
+    (account) => account.id === id && ["cash", "bank", "savings"].includes(account.type),
+  );
+}
 
 export async function registerSharePayment(
   input: z.input<typeof paymentSchema>,
@@ -198,67 +214,97 @@ export async function registerSharePayment(
   }
   const data = parsed.data;
 
-  const share = getDebtShares().find((item) => item.id === data.shareId);
-  if (!share) return { ok: false, error: "Parte no encontrada" };
-  if (data.amount > (share.pending ?? 0)) {
-    return { ok: false, error: "El abono supera lo que falta por pagar" };
-  }
-  if (data.createMovement && !data.accountId) {
-    return { ok: false, error: "Selecciona la cuenta donde entró el dinero" };
-  }
-
   try {
-    return tx(() => {
-      const result = db.prepare(
-        `INSERT INTO debt_share_payments (share_id, date, amount, account_id, notes)
-         VALUES (?, ?, ?, ?, ?)`,
-      ).run(
-        data.shareId,
-        data.date,
-        data.amount,
-        data.accountId ?? null,
-        data.notes?.trim() || null,
-      );
-      const paymentId = lastId(result);
-
-      if (data.createMovement && data.accountId) {
-        const concept = share.debt_name ?? share.account_name ?? "deuda compartida";
-        const description = `Abono de ${share.member_name ?? "familiar"} · ${concept}`.slice(0, 200);
-        const transaction = db.prepare(
-          `INSERT INTO transactions
-            (date, type, amount, account_id, to_account_id, category_id, family_member_id, scope, counted, origin, description, notes, source)
-           VALUES (?, 'income', ?, ?, NULL, NULL, ?, 'family', 1, 'share', ?, NULL, 'manual')`,
-        ).run(
-          data.date,
-          data.amount,
-          data.accountId,
-          share.member_id,
-          description,
-        );
-        db.prepare(
-          "UPDATE debt_share_payments SET transaction_id = ? WHERE id = ?",
-        ).run(lastId(transaction), paymentId);
+    const result = tx((): ActionResult<number> => {
+      const share = getDebtShares().find((item) => item.id === data.shareId);
+      if (!share) return { ok: false, error: "Parte no encontrada" };
+      if (data.amount > (share.pending ?? 0)) {
+        return { ok: false, error: "El abono supera lo que falta por pagar" };
       }
-
-      revalidatePath("/", "layout");
-      return { ok: true as const, data: paymentId };
+      if (data.dueDate && !share.openInstallments?.some((item) => item.date === data.dueDate)) {
+        return { ok: false, error: "Esa cuota ya está pagada" };
+      }
+      if (data.method === "direct" && !share.card_id) {
+        return { ok: false, error: "Esta deuda no está vinculada a una tarjeta" };
+      }
+      if (data.method === "account" && !(data.accountId && isLiquidAccount(data.accountId))) {
+        return { ok: false, error: "Selecciona la cuenta donde entró el dinero" };
+      }
+      if (data.cardPaidFrom && !(share.card_id && isLiquidAccount(data.cardPaidFrom))) {
+        return { ok: false, error: "Elige una cuenta tuya para pagar la tarjeta" };
+      }
+      return { ok: true, data: insertSharePayment(share, data) };
     });
+    if (result.ok) revalidatePath("/", "layout");
+    return result;
   } catch (error) {
     console.error(error);
     return { ok: false, error: "No se pudo registrar el abono" };
   }
 }
 
+/** "Ya pagué la tarjeta" con la plata que la persona te había dado a ti. */
+export async function settleSharePaymentToCard(
+  paymentId: number,
+  fromAccountId: number,
+): Promise<ActionResult> {
+  if (!isLiquidAccount(fromAccountId)) {
+    return { ok: false, error: "Elige una cuenta tuya (efectivo, banco o ahorros)" };
+  }
+  try {
+    const result = tx((): ActionResult => {
+      const share = getDebtShares().find((item) =>
+        item.payments?.some((payment) => payment.id === paymentId),
+      );
+      const payment = share?.payments?.find((item) => item.id === paymentId);
+      if (!share || !payment) return { ok: false, error: "Abono no encontrado" };
+      if (
+        !share.card_id ||
+        payment.card_transaction_id !== null ||
+        !["account", "offset"].includes(payment.method)
+      ) {
+        return { ok: false, error: "Ese abono ya está en la tarjeta" };
+      }
+      passToCard(paymentId, share, { date: todayISO(), amount: payment.amount, fromAccountId });
+      return { ok: true };
+    });
+    if (result.ok) revalidatePath("/", "layout");
+    return result;
+  } catch (error) {
+    console.error(error);
+    return { ok: false, error: "No se pudo registrar el pago a la tarjeta" };
+  }
+}
+
+/** Manual, automático o sin cuotas, para la parte de una persona en una deuda. */
+export async function setSharePayMode(
+  shareId: number,
+  mode: DebtShare["pay_mode"],
+): Promise<ActionResult> {
+  if (!["manual", "auto", "free"].includes(mode)) return { ok: false, error: "Modo inválido" };
+  try {
+    const share = getDebtShares().find((item) => item.id === shareId);
+    if (!share) return { ok: false, error: "Parte no encontrada" };
+    if (mode === "auto" && !(share.debt_id && share.card_id)) {
+      return { ok: false, error: "Solo funciona en deudas con cuotas dentro de una tarjeta" };
+    }
+    db.prepare("UPDATE debt_shares SET pay_mode = ?, auto_since = ? WHERE id = ?").run(
+      mode,
+      mode === "auto" ? todayISO() : null,
+      shareId,
+    );
+    revalidatePath("/", "layout");
+    return { ok: true };
+  } catch (error) {
+    console.error(error);
+    return { ok: false, error: "No se pudo cambiar el modo" };
+  }
+}
+
 export async function deleteSharePayment(id: number): Promise<ActionResult> {
   try {
-    const payment = db
-      .prepare("SELECT transaction_id FROM debt_share_payments WHERE id = ?")
-      .get(id) as { transaction_id: number | null } | undefined;
-    if (!payment) return { ok: false, error: "Abono no encontrado" };
     tx(() => {
-      if (payment.transaction_id) {
-        db.prepare("DELETE FROM transactions WHERE id = ?").run(payment.transaction_id);
-      }
+      deleteShareMovements("p.id = ?", id);
       db.prepare("DELETE FROM debt_share_payments WHERE id = ?").run(id);
     });
     revalidatePath("/", "layout");

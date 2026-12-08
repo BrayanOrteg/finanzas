@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { db, lastId } from "@/lib/db";
+import { deleteShareMovements } from "@/lib/share-payments";
 
 /**
  * Escritura de la tabla `debts`, sin `revalidatePath`: lo usan tanto la acción
@@ -92,12 +93,6 @@ export function writeDebt(data: DebtRow): number {
  * explique. Llénala dentro de la transacción del llamador.
  */
 export function removeDebt(id: number): void {
-  db.prepare(
-    `DELETE FROM transactions WHERE id IN (
-      SELECT p.transaction_id FROM debt_share_payments p
-      JOIN debt_shares s ON s.id = p.share_id
-      WHERE s.debt_id = ? AND p.transaction_id IS NOT NULL
-    )`,
-  ).run(id);
+  deleteShareMovements("s.debt_id = ?", id);
   db.prepare("DELETE FROM debts WHERE id = ?").run(id);
 }

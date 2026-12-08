@@ -130,6 +130,12 @@ export type DebtSharePayment = {
   amount: number;
   account_id: number | null;
   transaction_id: number | null;
+  method: "direct" | "account" | "offset" | "prior";
+  /** Cuota que cierra este pago; null = abono libre. */
+  due_date: string | null;
+  /** Transferencia con la que pasaste esta plata a la tarjeta. */
+  card_transaction_id: number | null;
+  batch_id: number | null;
   notes: string | null;
   created_at: string;
   account_name?: string | null;
@@ -142,6 +148,9 @@ export type DebtShare = {
   member_id: number;
   share_pct: number | null;
   share_amount: number | null;
+  /** 'auto' = se registra sola al vencer; 'free' = sin cuotas, abona libre. */
+  pay_mode: "manual" | "auto" | "free";
+  auto_since: string | null;
   created_at: string;
   member_name?: string;
   /** Total que le corresponde (incluye intereses en deudas). */
@@ -154,6 +163,13 @@ export type DebtShare = {
   debt_name?: string;
   /** Cuenta de la deuda (la tarjeta donde vive), si aplica. */
   debt_account_id?: number | null;
+  /** Tarjeta o crédito que baja cuando se paga esta parte (null = no hay). */
+  card_id?: number | null;
+  card_name?: string | null;
+  /** Cuotas que la persona aún no paga, de la más vieja a la más nueva. */
+  openInstallments?: Array<{ date: string; amount: number }>;
+  /** Suma de las que ya vencieron. */
+  overdue?: number;
   account_name?: string;
 };
 

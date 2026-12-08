@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db, lastId, tx } from "@/lib/db";
+import { deleteShareMovements } from "@/lib/share-payments";
 import type { ActionResult } from "@/lib/types";
 
 const transactionSchema = z.object({
@@ -101,7 +102,18 @@ export async function saveTransaction(input: TransactionInput): Promise<ActionRe
 
 export async function deleteTransaction(id: number): Promise<ActionResult> {
   try {
-    db.prepare("DELETE FROM transactions WHERE id = ?").run(id);
+    tx(() => {
+      // Si es el ingreso de un abono compartido, el abono se va con él: si no,
+      // la persona aparecería pagada con plata que ya no está en la cuenta.
+      const payment = db
+        .prepare("SELECT id FROM debt_share_payments WHERE transaction_id = ?")
+        .get(id) as { id: number } | undefined;
+      if (payment) {
+        deleteShareMovements("p.id = ?", payment.id);
+        db.prepare("DELETE FROM debt_share_payments WHERE id = ?").run(payment.id);
+      }
+      db.prepare("DELETE FROM transactions WHERE id = ?").run(id);
+    });
     revalidatePath("/", "layout");
     return { ok: true };
   } catch (error) {

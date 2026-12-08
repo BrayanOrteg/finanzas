@@ -291,8 +291,9 @@ Puedes registrar que **parte de una deuda o del saldo de una tarjeta no es tuya*
 el saldo real del banco:
 
 - **Desde una deuda**: en el diálogo de deuda, sección *Partes de otras personas*. Elige la
-  persona y el porcentaje o el monto. La parte se calcula sobre lo que **falta por pagar**
-  (saldo actual + intereses futuros): las cuotas ya pagadas no se le cobran a nadie.
+  persona y el porcentaje o el monto. La parte se calcula sobre la deuda **completa** (capital +
+  intereses). Las cuotas que ya habían vencido al asignar la parte se anotan como pagadas
+  (`prior`): quedan en el historial y se pueden borrar si esa persona no las pagó.
 - **Desde una tarjeta o crédito**: en Deudas → *Saldos de tarjetas y créditos* → **Compartir**.
   Asignas un monto fijo del saldo (útil para compras grandes que aún no están detalladas).
 
@@ -305,15 +306,42 @@ Cómo se refleja:
 | Familia | *Me deben* por persona, con la tabla **Deudas compartidas** (su parte, pagado, pendiente) |
 | Proyección | Usa tu parte de la deuda para el patrimonio |
 
-Para **registrar un abono** de esa persona usa *Abonar* (en la deuda, en la tarjeta o en
-Familia). Cada abono indica dónde entró el dinero:
+La cuota de tu parte sigue el cronograma (vence o la marcas como pagada); la parte ajena
+**solo baja con plata que llegó a la tarjeta** (un pago suyo o un adelanto tuyo). Que la cuota
+venza no significa que la persona pagó. Los pagos se aplican primero a capital, así la deuda baja
+lo mismo que el saldo de la tarjeta.
 
-- **A la tarjeta**: baja el saldo del banco y no toca tu liquidez (lo normal si te pagan
-  directo a la NU).
-- **A tu cuenta**: entra a tu banco o efectivo y tú pagas la tarjeta aparte.
+Para **registrar un abono** de esa persona usa *Me pagó* (en la deuda, en la tarjeta o en
+Familia). Eliges la cuota que cierra o *Abono libre*, y cómo pagó:
 
-El abono crea el movimiento correspondiente (un ingreso en la cuenta elegida) y queda el
-historial con fecha y monto. Si borras el abono, se borra también el movimiento que creó la app.
+- **Directo a la tarjeta**: la plata entró a la tarjeta y baja el saldo del banco.
+- **A una cuenta mía**: entra a tu banco o efectivo; si no marcas la casilla, queda como
+  *Falta pagar \<tarjeta\>* en el historial, con el botón *Ya lo pagué* para crear la
+  transferencia después.
+- **Cruce de cuentas**: no entró plata; igual elige si ya le pagaste a la tarjeta (*Ya le pagué
+  esto a \<tarjeta\>*, que crea la transferencia) o si queda pendiente.
+- **Solo anotarlo**: sin movimiento, los saldos ya lo tienen incluido.
+
+El abono crea el movimiento correspondiente (ingreso en la cuenta o transferencia a la tarjeta) y
+queda el historial con fecha y monto. Si borras el abono, se borra también el movimiento que creó
+la app.
+
+### Pago manual, automático o sin cuotas
+
+Cada persona elige en cada deuda cómo se registran sus pagos:
+
+- **Pago manual** (por defecto): tú confirmas cada pago con *Me pagó*.
+- **Pago automático**: al abrir la app, las cuotas que venzan desde que lo activaste se registran
+  como pagadas directo a la tarjeta, con su movimiento. Cada pago queda ligado a su cuota, así que
+  no se repite.
+- **Sin cuotas**: debe un total y abona cuando puede. El cronograma solo aporta los intereses y
+  nada aparece como vencido.
+
+### Historial de pagos
+
+En Deudas, **Historial de pagos** lista las cuotas y abonos tuyos y los de cada persona, con
+filtro por persona. Cada fila se puede eliminar o deshacer (borra también los movimientos que
+creó la app).
 
 ### Cuotas ajenas no cuentan como obligaciones tuyas
 
@@ -345,12 +373,12 @@ Dos modos de pagar un corte:
 | Modo | Qué marca | Qué mueve |
 |---|---|---|
 | **Mi parte** | tu fracción de cada cuota | solo tu plata; la parte ajena sigue debiéndose y sigue apareciendo |
-| **Todo el corte** | la fila entera (100 %) | marca la cuota completa y registra la parte ajena como **abono** de esa persona en `debt_share_payments` |
+| **Todo el corte** | la fila entera (100 %) | adelanta la parte ajena: baja la tarjeta pero la persona te la sigue debiendo; no crea abonos de la persona |
 
 Una deuda 100 % ajena nunca entra: de ahí no sale plata tuya. El movimiento lleva
-`transactions.payment_batch_id`, y los abonos del modo "todo" llevan
-`debt_share_payments.batch_id`. "Deshacer" borra el lote y la cascada se lleva marcas, movimiento
-y abonos; la deuda no se toca.
+`transactions.payment_batch_id`. "Deshacer" borra el lote y la cascada se lleva marcas y
+movimiento; la deuda no se toca. Los abonos viejos creados por este modo llevan
+`debt_share_payments.batch_id` y no vuelven a restar el saldo.
 
 ### Compras del plan registradas como deuda
 
@@ -366,11 +394,13 @@ cómo se cuenta y partes de otras personas), prellenado con la compra:
   el gasto sube el saldo de la cuenta (fuente de verdad) y la deuda solo aporta el plan de cuotas.
 
 Al guardar se escriben las dos cosas **en una sola transacción**: el gasto en la tarjeta y la
-deuda vinculada (`wishlist_items.purchased_transaction_id` + `purchased_debt_id`). La compra
-aparece entonces en Movimientos, en Deudas (con su saldo, cuota, intereses y fecha de
-liberación), en "Pagos por fecha" y en calendario/plan/proyección. Compras en efectivo o débito
-siguen igual: solo el movimiento, sin deuda. El servidor fuerza el modo `account` en las compras
-con tarjeta: permitir "deuda aparte" desde el formulario contaría la misma plata dos veces.
+deuda vinculada (`wishlist_items.purchased_transaction_id` + `purchased_debt_id`). El movimiento
+usa el **capital de la deuda** del formulario, no el monto del plan: si pusiste el total que cobró
+el banco (no solo tu parte), se registra eso. La compra aparece entonces en Movimientos, en Deudas
+(con su saldo, cuota, intereses y fecha de liberación), en "Pagos por fecha" y en
+calendario/plan/proyección. Compras en efectivo o débito siguen igual: solo el movimiento, sin
+deuda. El servidor fuerza el modo `account` en las compras con tarjeta: permitir "deuda aparte"
+desde el formulario contaría la misma plata dos veces.
 
 **Restaurar una compra ya registrada la deshace.** El botón "Restaurar" del historial borra el
 gasto y la deuda que la app creó (con confirmación que dice el monto y la cuenta) y libera los

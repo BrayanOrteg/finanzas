@@ -185,6 +185,12 @@ CREATE TABLE IF NOT EXISTS debt_shares (
   share_pct REAL,
   -- Monto fijo en centavos (para cuentas y para deudas con monto exacto).
   share_amount INTEGER,
+  -- 'manual' = tú confirmas cada pago. 'auto' = al vencer cada cuota la app
+  -- registra sola el pago en la tarjeta, solo desde auto_since (no da por pagado
+  -- lo que ya estaba vencido). 'free' = sin cuotas: debe un total y abona cuando
+  -- puede; el cronograma solo aporta los intereses y nada se marca vencido.
+  pay_mode TEXT NOT NULL DEFAULT 'manual',
+  auto_since TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   CHECK ((debt_id IS NOT NULL) <> (account_id IS NOT NULL))
 );
@@ -201,7 +207,14 @@ CREATE TABLE IF NOT EXISTS debt_share_payments (
   -- Cuenta donde entró la plata: la tarjeta o una cuenta tuya.
   account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
   transaction_id INTEGER REFERENCES transactions(id) ON DELETE SET NULL,
-  -- Lote de "pagar corte" que adelantó esta parte: se borra con él al deshacer.
+  -- 'direct' (a la tarjeta), 'account' (a una cuenta tuya), 'offset' (cruce de
+  -- cuentas) o 'prior' (solo anotado). Ver finance/shares.ts.
+  method TEXT NOT NULL DEFAULT 'direct',
+  -- Cuota que cierra este pago; NULL = abono libre.
+  due_date TEXT,
+  -- Transferencia con la que tú pasaste esta plata a la tarjeta.
+  card_transaction_id INTEGER REFERENCES transactions(id) ON DELETE SET NULL,
+  -- Lote de "pagar corte" de versiones viejas, que adelantaba esta parte.
   batch_id INTEGER REFERENCES debt_payment_batches(id) ON DELETE CASCADE,
   notes TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))

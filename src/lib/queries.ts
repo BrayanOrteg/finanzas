@@ -16,7 +16,6 @@ import type {
 } from "@/lib/types";
 import {
   buildSchedule,
-  currentBalanceFromSchedule,
   standardPayment,
   type AmortizationResult,
 } from "@/lib/finance/amortization";
@@ -42,6 +41,13 @@ import {
   type CashflowEvent,
 } from "@/lib/finance/calendar";
 import { nextStatementDate, paymentDateForStatement } from "@/lib/finance/card";
+import {
+  openInstallments,
+  scheduleObligation,
+  shareCapital,
+  shareTotal,
+  splitDebtBalance,
+} from "@/lib/finance/shares";
 import {
   cesantiasState,
   primaEventsInRange,
@@ -617,6 +623,7 @@ export function debtMetrics(
   asOf = todayISO(),
   card?: { statementDay: number | null; paymentDay: number | null } | null,
   paidAmounts: ReadonlyMap<string, number> = new Map(),
+  shares: Array<DebtShare & { payments: DebtSharePayment[] }> = [],
 ): DebtWithMetrics {
   // En tarjetas, la primera cuota nace del ciclo real: compra → corte → pago.
   // Si la deuda tiene una fecha de primera cuota explícita, esa manda.
@@ -645,10 +652,17 @@ export function debtMetrics(
     const amount = paidAmounts.get(row.date);
     if (amount === undefined) continue;
     const fraction =
-      amount > 0 ? Math.min(1, amount / row.payment) : debtUserFraction({ ...debt, schedule });
+      amount > 0 ? Math.min(1, amount / row.payment) : debtUserFraction({ shares, schedule });
     if (fraction > 0) paid.set(row.date, fraction);
   }
-  const currentBalance = currentBalanceFromSchedule(schedule, asOf, debt.principal, paid);
+  const split = splitDebtBalance({
+    schedule,
+    principal: debt.principal,
+    asOf,
+    paidAmounts,
+    shares,
+  });
+  const currentBalance = split.own + split.others;
   // El interés de una cuota ya pagada tampoco queda por cobrar.
   const remainingInterest = schedule.rows
     .filter((row) => row.date > asOf && (paid.get(row.date) ?? 0) < 1)
@@ -686,13 +700,20 @@ function paidMarks(): Map<number, Map<string, number>> {
 export function getDebtsWithMetrics(asOf = todayISO()): DebtWithMetrics[] {
   const accounts = new Map(getAccounts(true).map((account) => [account.id, account]));
   const marks = paidMarks();
+  const shares = sharesWithPayments();
   return getDebts().map((debt) => {
     const account = debt.account_id ? accounts.get(debt.account_id) : undefined;
     const card =
       account?.type === "credit_card"
         ? { statementDay: account.statement_day, paymentDay: account.payment_day }
         : null;
-    return debtMetrics(debt, asOf, card, marks.get(debt.id));
+    return debtMetrics(
+      debt,
+      asOf,
+      card,
+      marks.get(debt.id),
+      shares.filter((share) => share.debt_id === debt.id),
+    );
   });
 }
 
@@ -735,6 +756,27 @@ export type DebtOverviewItem = DebtWithMetrics & {
   myBalance: number;
 };
 
+export type PaidHistoryRow = {
+  key: string;
+  /** Quién pagó: null = tú. */
+  memberName: string | null;
+  debtName: string;
+  /** Día en que se pagó. */
+  date: string;
+  /** Cuota que cubre; null = abono libre. */
+  dueDate: string | null;
+  amount: number;
+  /** La cuota que cubre todavía no vence. */
+  advance: boolean;
+  /** Cómo llegó la plata, en palabras. */
+  detail: string;
+  /** Tarjeta que falta pagar con esta plata; null = nada pendiente. */
+  awaitingCard: string | null;
+  /** Lote de "pagar corte" (para deshacerlo) o abono de una persona. */
+  batchId: number | null;
+  sharePaymentId: number | null;
+};
+
 export type DebtOverview = {
   /** Deuda total contada una sola vez (obligación con bancos). */
   totalBalance: number;
@@ -775,22 +817,8 @@ export type DebtOverview = {
   }>;
   /** Lotes de "pagar este corte" (badge de pagado y deshacer). */
   paidBatches: Array<{ id: number; dueDate: string; amount: number }>;
-  /**
-   * Historial: cada cuota pagada, con su deuda, la fecha y cuánto salió de tu
-   * bolsillo. Incluye las que ya vencieron y las que pagaste por adelantado.
-   */
-  paidHistory: Array<{
-    debtId: number;
-    debtName: string;
-    dueDate: string;
-    /** Lo que salió de tu bolsillo por esa cuota. */
-    paid: number;
-    /** Cuota completa según el cronograma. */
-    total: number;
-    batchId: number | null;
-    /** Si la cuota seguía pendiente cuando la pagaste (pago adelantado). */
-    advance: boolean;
-  }>;
+  /** Historial de pagos: los tuyos (marcas) y los de cada persona (abonos). */
+  paidHistory: PaidHistoryRow[];
   /**
    * El saldo de la cuenta no alcanza a cubrir los planes de pago registrados
    * dentro de ella: falta el movimiento de alguna compra (o esa deuda no es de
@@ -840,17 +868,34 @@ export type DebtOverview = {
 /* Deudas compartidas (partes de terceros)                             */
 /* ------------------------------------------------------------------ */
 
-/**
- * Total de la deuda que le corresponde a cada parte:
- * - Si se guardó un monto fijo, ese monto manda.
- * - Si se guardó un porcentaje, se aplica al total a pagar del cronograma
- *   (capital + intereses), repartiendo también los intereses.
- */
-function shareTotal(share: DebtShare, totalToPay: number): number {
-  if (share.share_amount !== null && share.share_amount !== undefined) {
-    return Math.max(0, share.share_amount);
+/** Partes con sus abonos, sin cálculos: base de métricas y de getDebtShares. */
+function sharesWithPayments(): Array<DebtShare & { payments: DebtSharePayment[] }> {
+  const rows = all<DebtShare>(
+    `SELECT s.*, m.name AS member_name, d.name AS debt_name,
+            d.account_id AS debt_account_id, a.name AS account_name,
+            c.id AS card_id, c.name AS card_name
+     FROM debt_shares s
+     JOIN family_members m ON m.id = s.member_id
+     LEFT JOIN debts d ON d.id = s.debt_id
+     LEFT JOIN accounts a ON a.id = s.account_id
+     LEFT JOIN accounts c ON c.id = COALESCE(s.account_id, d.account_id)
+       AND c.type IN ('credit_card','loan')
+       AND (d.id IS NULL OR d.account_balance_mode <> 'separate')
+     ORDER BY m.name, s.id`,
+  );
+  const payments = all<DebtSharePayment>(
+    `SELECT p.*, a.name AS account_name
+     FROM debt_share_payments p
+     LEFT JOIN accounts a ON a.id = p.account_id
+     ORDER BY p.date DESC, p.id DESC`,
+  );
+  const byShare = new Map<number, DebtSharePayment[]>();
+  for (const payment of payments) {
+    const list = byShare.get(payment.share_id) ?? [];
+    list.push(payment);
+    byShare.set(payment.share_id, list);
   }
-  return Math.max(0, Math.round(((share.share_pct ?? 0) / 100) * totalToPay));
+  return rows.map((share) => ({ ...share, payments: byShare.get(share.id) ?? [] }));
 }
 
 export function getDebtShares(
@@ -858,63 +903,38 @@ export function getDebtShares(
   /** Métricas ya calculadas: evita rehacer toda la amortización dos veces. */
   precomputedDebts?: DebtWithMetrics[],
 ): DebtShare[] {
-  const rows = all<DebtShare>(
-    `SELECT s.*, m.name AS member_name, d.name AS debt_name,
-            d.account_id AS debt_account_id, a.name AS account_name
-     FROM debt_shares s
-     JOIN family_members m ON m.id = s.member_id
-     LEFT JOIN debts d ON d.id = s.debt_id
-     LEFT JOIN accounts a ON a.id = s.account_id
-     ORDER BY m.name, s.id`,
-  );
-
-  const payments = all<DebtSharePayment>(
-    `SELECT p.*, a.name AS account_name
-     FROM debt_share_payments p
-     LEFT JOIN accounts a ON a.id = p.account_id
-     ORDER BY p.date DESC, p.id DESC`,
-  );
-  const paymentsByShare = new Map<number, DebtSharePayment[]>();
-  for (const payment of payments) {
-    const list = paymentsByShare.get(payment.share_id) ?? [];
-    list.push(payment);
-    paymentsByShare.set(payment.share_id, list);
-  }
-
   const debtsById = new Map(
     (precomputedDebts ?? getDebtsWithMetrics(asOf)).map((debt) => [debt.id, debt]),
   );
 
-  return rows.map((share) => {
-    const list = paymentsByShare.get(share.id) ?? [];
-    const paid = list.reduce((sum, payment) => sum + payment.amount, 0);
+  return sharesWithPayments().map((share) => {
+    const paid = share.payments.reduce((sum, payment) => sum + payment.amount, 0);
     let total = Math.max(0, share.share_amount ?? 0);
-    let capitalRatio = 1;
+    let capital = total;
+    let open: DebtShare["openInstallments"] = [];
+    const debt = share.debt_id ? debtsById.get(share.debt_id) : undefined;
     if (share.debt_id) {
-      const debt = debtsById.get(share.debt_id);
       // Base: la obligación COMPLETA (capital + intereses del cronograma), no
-      // lo que falta. Con la base sobre el saldo, cada cuota que pagabas le
-      // bajaba también la deuda a la otra persona: pagar tu mitad le perdonaba
-      // la suya, y una cuota pagada borraba la parte ajena de esa cuota.
-      // shortcut: una parte creada DESPUÉS de haber pagado cuotas se calcula
-      // sobre la deuda entera; en ese caso ajusta el monto a mano.
-      const obligation = debt
-        ? debt.schedule.rows.reduce((sum, row) => sum + row.payment, 0)
-        : 0;
+      // lo que falta: con la base sobre el saldo, cada cuota que pagabas le
+      // bajaba también la deuda a la otra persona. Lo que ya había pagado antes
+      // de registrar la deuda se anota como abono "solo anotar".
+      const obligation = debt ? scheduleObligation(debt.schedule) : 0;
       total = shareTotal(share, obligation);
-      capitalRatio = debt && obligation > 0 ? debt.principal / obligation : 1;
+      capital = debt ? shareCapital(total, debt.principal, obligation) : total;
+      open = debt && share.pay_mode !== "free" ? openInstallments(share, debt.schedule, share.payments) : [];
     }
-    const pending = Math.max(0, total - paid);
-    // Para restar de tu deuda se usa solo el capital: el interés futuro de la
-    // otra persona no reduce lo que tú debes al banco hoy.
-    const principalPending = Math.min(pending, Math.round(pending * capitalRatio));
     return {
       ...share,
       paid,
       total,
-      pending,
-      principalPending,
-      payments: list,
+      pending: Math.max(0, total - paid),
+      // Para restar de tu deuda se usa solo el capital, y los abonos van primero
+      // a capital: igual que bajan el saldo de la tarjeta.
+      principalPending: Math.max(0, capital - paid),
+      openInstallments: open,
+      overdue: open
+        .filter((item) => item.date <= asOf)
+        .reduce((sum, item) => sum + item.amount, 0),
     };
   });
 }
@@ -1004,26 +1024,6 @@ export function getDebtOverview(asOf = todayISO()): DebtOverview {
   const pendingOf = (list: DebtShare[]) =>
     list.reduce((sum, share) => sum + (share.pending ?? 0), 0);
 
-  // Abonos de terceros que entraron directo a la cuenta de la deuda (la
-  // tarjeta). Esa plata ya bajó el saldo de la cuenta, así que también debe
-  // bajar el saldo de la deuda: si no, el abono se resta dos veces y tu parte
-  // sube sin que debas más.
-  const debtById = new Map(debts.map((debt) => [debt.id, debt]));
-  const paidToDebtAccount = new Map<number, number>();
-  for (const share of allShares) {
-    if (!share.debt_id) continue;
-    const debt = debtById.get(share.debt_id);
-    const accountId = debt?.account_id;
-    if (!accountId) continue;
-    for (const payment of share.payments ?? []) {
-      if (payment.account_id !== accountId) continue;
-      paidToDebtAccount.set(
-        share.debt_id,
-        (paidToDebtAccount.get(share.debt_id) ?? 0) + payment.amount,
-      );
-    }
-  }
-
   const items: DebtOverviewItem[] = debts.map((debt) => {
     const account = debt.account_id ? accountById.get(debt.account_id) : undefined;
     const mode = debt.account_balance_mode ?? "auto";
@@ -1040,15 +1040,8 @@ export function getDebtOverview(asOf = todayISO()): DebtOverview {
         ? Math.abs(accountBalance) - debt.currentBalance
         : null;
     const shares = sharesByDebt.get(debt.id) ?? [];
-    // Abonos de terceros que ya entraron a la tarjeta: reducen el saldo real.
-    const adjustedBalance = Math.max(
-      0,
-      debt.currentBalance - (paidToDebtAccount.get(debt.id) ?? 0),
-    );
     return {
       ...debt,
-      // El saldo de la deuda también refleja los abonos hechos a su cuenta.
-      currentBalance: adjustedBalance,
       counted,
       accountId: debt.account_id,
       accountName: account?.name ?? null,
@@ -1057,14 +1050,14 @@ export function getDebtOverview(asOf = todayISO()): DebtOverview {
       effectiveBalance:
         !counted && accountBalance !== null && hasDebtBalance
           ? Math.abs(accountBalance)
-          : adjustedBalance,
+          : debt.currentBalance,
       shares,
       thirdPartyPending: pendingOf(shares),
       // Se resta el capital ajeno (sin intereses futuros) para que la suma de
       // las partes tuyas cuadre exactamente con "Tu deuda".
       myBalance: Math.max(
         0,
-        adjustedBalance -
+        debt.currentBalance -
           shares.reduce((sum, share) => sum + (share.principalPending ?? 0), 0),
       ),
     };
@@ -1256,40 +1249,86 @@ export function getDebtOverview(asOf = todayISO()): DebtOverview {
     paidBatches: all<{ id: number; due_date: string; amount: number }>(
       "SELECT id, due_date, amount FROM debt_payment_batches ORDER BY due_date DESC",
     ).map((row) => ({ id: row.id, dueDate: row.due_date, amount: row.amount })),
-    paidHistory: buildPaidHistory(items, asOf),
+    paidHistory: buildPaidHistory(items, allShares, asOf),
   };
 }
 
 /**
- * Historial de cuotas pagadas. Sale de las marcas con monto (no de los lotes):
- * un lote puede cubrir varias deudas y una deuda puede pagarse en dos lotes.
- * `advance` distingue lo pagado antes de vencer, que es lo que interesa revisar.
+ * Historial de pagos. Los tuyos salen de las marcas (no de los lotes: un lote
+ * puede cubrir varias deudas); los de otras personas, de sus abonos.
  */
 function buildPaidHistory(
   items: DebtOverviewItem[],
+  shares: DebtShare[],
   asOf: string,
-): DebtOverview["paidHistory"] {
-  const rows = all<{ debt_id: number; due_date: string; paid_amount: number; batch_id: number | null }>(
-    "SELECT debt_id, due_date, paid_amount, batch_id FROM debt_paid_marks",
+): PaidHistoryRow[] {
+  const marks = all<{
+    id: number;
+    debt_id: number;
+    due_date: string;
+    paid_amount: number;
+    batch_id: number | null;
+    paid_on: string | null;
+    from_name: string | null;
+  }>(
+    `SELECT m.*, date(b.created_at, 'localtime') AS paid_on, a.name AS from_name
+     FROM debt_paid_marks m
+     LEFT JOIN debt_payment_batches b ON b.id = m.batch_id
+     LEFT JOIN accounts a ON a.id = b.from_account_id
+     WHERE m.paid_amount > 0`,
   );
   const byId = new Map(items.map((item) => [item.id, item]));
-  return rows
-    .map((row) => {
-      const debt = byId.get(row.debt_id);
-      if (!debt || row.paid_amount <= 0) return null;
-      const scheduleRow = debt.schedule.rows.find((item) => item.date === row.due_date);
-      return {
-        debtId: row.debt_id,
-        debtName: debt.name,
-        dueDate: row.due_date,
-        paid: row.paid_amount,
-        total: scheduleRow?.payment ?? row.paid_amount,
-        batchId: row.batch_id,
-        advance: row.due_date > asOf,
-      };
-    })
-    .filter((row): row is NonNullable<typeof row> => row !== null)
-    .sort((a, b) => b.dueDate.localeCompare(a.dueDate) || a.debtName.localeCompare(b.debtName));
+  const history: PaidHistoryRow[] = [];
+  for (const mark of marks) {
+    const debt = byId.get(mark.debt_id);
+    if (!debt) continue;
+    history.push({
+      key: `mark-${mark.id}`,
+      memberName: null,
+      debtName: debt.name,
+      date: mark.paid_on ?? mark.due_date,
+      dueDate: mark.due_date,
+      amount: mark.paid_amount,
+      advance: mark.due_date > asOf,
+      detail: mark.from_name ? `Desde ${mark.from_name}` : "Abono tuyo",
+      awaitingCard: null,
+      batchId: mark.batch_id,
+      sharePaymentId: null,
+    });
+  }
+  for (const share of shares) {
+    for (const payment of share.payments ?? []) {
+      const card = share.card_name ?? null;
+      const passed = payment.card_transaction_id !== null;
+      const viaYou = payment.method === "account" || payment.method === "offset";
+      const origin = {
+        direct: `Directo a ${payment.account_name ?? card ?? "la tarjeta"}`,
+        account: `A ${payment.account_name ?? "tu cuenta"}`,
+        offset: "Cruce de cuentas",
+        prior: "Solo anotado",
+      }[payment.method];
+      // Si ya le adelantaste esa parte al banco, no queda nada por pasar.
+      const bankStillOwed = share.debt_id
+        ? (byId.get(share.debt_id)?.currentBalance ?? 0) > 0
+        : true;
+      history.push({
+        key: `share-${payment.id}`,
+        memberName: share.member_name ?? "Otra persona",
+        debtName: share.debt_name ?? share.account_name ?? "Deuda compartida",
+        date: payment.date,
+        dueDate: payment.due_date,
+        amount: payment.amount,
+        advance: payment.due_date !== null && payment.due_date > asOf,
+        detail: viaYou && passed && card ? `${origin} → ${card}` : origin,
+        awaitingCard: viaYou && !passed && bankStillOwed ? card : null,
+        batchId: null,
+        sharePaymentId: payment.id,
+      });
+    }
+  }
+  return history.sort(
+    (a, b) => b.date.localeCompare(a.date) || a.debtName.localeCompare(b.debtName),
+  );
 }
 
 function overviewItemsById(

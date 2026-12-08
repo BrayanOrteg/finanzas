@@ -25,6 +25,7 @@ import {
 import { FamilyMemberDialog } from "@/components/family/family-member-dialog";
 import { FamilyEntryDialog } from "@/components/family/family-entry-dialog";
 import { FamilyPaymentDialog } from "@/components/family/family-payment-dialog";
+import { SharePayMode } from "@/components/debts/share-pay-mode";
 import { SharePaymentDialog } from "@/components/debts/share-payment-dialog";
 
 export function FamilyView({
@@ -272,16 +273,21 @@ export function FamilyView({
                           </TableCell>
                           <TableCell className="tabular text-right text-[11px] font-medium">
                             {formatMoney(share.pending ?? 0)}
+                            {share.overdue ? (
+                              <span className="block text-[10px] font-normal text-warning">
+                                vencido {formatMoney(share.overdue)}
+                              </span>
+                            ) : null}
                           </TableCell>
                           <TableCell className="text-right">
                             {share.pending && share.pending > 0 ? (
+                              <span className="inline-flex items-center gap-2">
+                              <SharePayMode share={share} />
                               <SharePaymentDialog
                                 share={share}
                                 accounts={accounts}
-                                defaultAccountId={
-                                  share.account_id ?? share.debt_account_id
-                                }
                               />
+                              </span>
                             ) : (
                               <Badge tone="positive" className="px-1.5 py-0 text-[9px]">
                                 Al día

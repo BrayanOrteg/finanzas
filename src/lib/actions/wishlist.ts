@@ -221,7 +221,12 @@ export async function purchaseWishlistItem(
         `INSERT INTO transactions
           (date, type, amount, account_id, category_id, scope, description, notes, source)
          VALUES (?, 'expense', ?, ?, ?, 'personal', ?, ?, 'manual')`,
-      ).run(date, item.amount, accountId, item.category_id, item.name, item.notes);
+      ).run(
+        date,
+        // Con tarjeta manda el valor de la deuda: si en el formulario pusiste el
+        // total de la compra (no solo tu parte), eso fue lo que cobró el banco.
+        parsedDebt?.principal ?? item.amount,
+        accountId, item.category_id, item.name, item.notes);
       const transactionId = lastId(result);
       db.prepare(
         "UPDATE wishlist_items SET status = 'purchased', purchased_transaction_id = ?, purchased_debt_id = ? WHERE id = ?",

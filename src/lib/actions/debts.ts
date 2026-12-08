@@ -3,9 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db, lastId, tx } from "@/lib/db";
+import { removeDebt } from "@/lib/debt-row";
 import { debtUserFraction } from "@/lib/finance/calendar";
 import { todayISO } from "@/lib/finance/dates";
-import { getDebtOverview, getDebtShares } from "@/lib/queries";
+import { getDebtOverview } from "@/lib/queries";
 import type { ActionResult } from "@/lib/types";
 
 const debtSchema = z.object({
@@ -112,16 +113,7 @@ export async function setDebtActive(id: number, active: boolean): Promise<Action
 
 export async function deleteDebt(id: number): Promise<ActionResult> {
   try {
-    // Los movimientos creados por abonos de deudas compartidas se van con la
-    // deuda (si no, quedarían ingresos huérfanos en la cuenta).
-    db.prepare(
-      `DELETE FROM transactions WHERE id IN (
-        SELECT p.transaction_id FROM debt_share_payments p
-        JOIN debt_shares s ON s.id = p.share_id
-        WHERE s.debt_id = ? AND p.transaction_id IS NOT NULL
-      )`,
-    ).run(id);
-    db.prepare("DELETE FROM debts WHERE id = ?").run(id);
+    tx(() => removeDebt(id));
     revalidatePath("/", "layout");
     return { ok: true };
   } catch (error) {
@@ -135,8 +127,8 @@ export async function deleteDebt(id: number): Promise<ActionResult> {
 /* Pagar un corte. Dos modos:                                          */
 /*  - 'mine': sale de tu bolsillo solo tu fracción (las partes ajenas  */
 /*    siguen debiéndose y siguen apareciendo).                         */
-/*  - 'all':  adelantas también la parte de las otras personas; queda  */
-/*    registrado como abono de cada una en su deuda compartida.        */
+/*  - 'all':  adelantas también la parte de las otras personas: baja la */
+/*    tarjeta, pero cada una te la sigue debiendo a ti.                 */
 /* Una deuda 100 % ajena nunca entra: de ahí no sale plata tuya.        */
 /* ------------------------------------------------------------------ */
 
@@ -183,8 +175,6 @@ export async function payDebtDueDate(
       debtId: debt.id,
       name: debt.name,
       amount,
-      /** Lo que de esa fila le toca a otras personas (0 en deudas tuyas). */
-      theirs: Math.max(0, amount - pendingMine),
       dest: inside ? debt.account_id : null,
     }];
   });
@@ -213,42 +203,10 @@ export async function payDebtDueDate(
         "INSERT INTO debt_paid_marks (debt_id, due_date, batch_id, paid_amount) VALUES (?, ?, ?, ?)",
       );
 
-      // En modo 'all' el excedente sobre tu fracción es la parte ajena que
-      // adelantaste: se reparte entre las personas de la deuda como abono suyo,
-      // así su saldo baja y el tuyo no queda inflado. La fila queda entera.
-      const sharesByDebt = new Map<number, Array<{ id: number; weight: number }>>();
-      for (const share of getDebtShares()) {
-        if (!share.debt_id) continue;
-        const list = sharesByDebt.get(share.debt_id) ?? [];
-        list.push({ id: share.id, weight: share.share_amount ?? share.share_pct ?? 0 });
-        sharesByDebt.set(share.debt_id, list);
-      }
-      const insertSharePay = db.prepare(
-        `INSERT INTO debt_share_payments (share_id, date, amount, batch_id, notes)
-         VALUES (?, ?, ?, ?, ?)`,
-      );
-      for (const item of due) {
-        // `amount` es lo que sale de tu bolsillo en este lote: tu fracción de la
-        // fila (modo "mi parte") o la cuota completa (modo "todo").
-        mark.run(item.debtId, dueDate, batchId, item.amount);
-        const shares = sharesByDebt.get(item.debtId) ?? [];
-        if (mode !== "all" || item.theirs <= 0 || shares.length === 0) continue;
-        const weightTotal = shares.reduce((sum, share) => sum + share.weight, 0);
-        for (const share of shares) {
-          const part =
-            weightTotal > 0
-              ? Math.round((item.theirs * share.weight) / weightTotal)
-              : Math.round(item.theirs / shares.length);
-          if (part <= 0) continue;
-          insertSharePay.run(
-            share.id,
-            todayISO(),
-            part,
-            batchId,
-            `Parte adelantada por ti en el corte del ${dueDate}`,
-          );
-        }
-      }
+      // `amount` es lo que sale de tu bolsillo en este lote: tu fracción de la
+      // fila o la cuota completa. Lo que pase de tu fracción es un adelanto: baja
+      // el banco (ver splitDebtBalance) pero no lo que la persona te debe.
+      for (const item of due) mark.run(item.debtId, dueDate, batchId, item.amount);
 
       // Un movimiento por destino: las deudas dentro de una tarjeta se pagan
       // transfiriendo a ESA tarjeta; el resto es gasto. Así el saldo del banco

@@ -33,8 +33,8 @@ export type PayableRow = {
  * Confirma un corte. Dos formas de pagarlo:
  * - "Mi parte": sale de tu bolsillo solo tu fracción; las partes ajenas siguen
  *   apareciendo como deuda de cada persona.
- * - "Todo el corte": adelantas también la parte ajena; queda registrada como
- *   abono de esa persona y la cuota desaparece entera.
+ * - "Todo el corte": adelantas también la parte ajena; baja la tarjeta, pero
+ *   cada persona te la sigue debiendo.
  */
 export function PayDueDateDialog({
   dueDate,
@@ -95,7 +95,7 @@ export function PayDueDateDialog({
           <DialogTitle>Corte del {formatDate(dueDate, "d MMM yyyy")}</DialogTitle>
           <DialogDescription>
             Elige si pagas solo lo tuyo o todo el corte. Si adelantas la parte de otras
-            personas, queda registrada como abono suyo.
+            personas, te la siguen debiendo a ti.
           </DialogDescription>
         </DialogHeader>
 

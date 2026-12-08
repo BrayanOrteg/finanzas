@@ -128,7 +128,7 @@ Secuencia que se puede verificar sola:
 | **Movimientos** | Registro manual, importación CSV con mapeo de columnas y vista previa, movimientos recurrentes (con "ya pagué este mes") |
 | **Plan de compras** | Simula una compra en efectivo o con tarjeta antes de hacerla: cupo, ciclo de corte→pago, colchón de emergencia y saldo proyectado a la fecha de pago |
 | **Presupuestos** | Límites por categoría, copiado del mes anterior, avisos de exceso |
-| **Deudas** | Amortización francesa con tasa efectiva anual, cuota, intereses restantes, fecha de liberación, partes asignadas a otras personas, pagos por fecha |
+| **Deudas** | Amortización francesa con tasa efectiva anual, cuota, intereses restantes, fecha de liberación, partes asignadas a otras personas con *Me pagó* y pago automático, historial de pagos |
 | **Capacidad** | Cuánto puedes endeudarte según ingreso, cuotas actuales y DTI máximo |
 | **Proyección** | 12 meses con escenarios conservador / base / optimista |
 | **Prestaciones** | Prima de servicios (proporcional a tu tiempo trabajado) y cesantías acumuladas |
@@ -143,15 +143,15 @@ En **Deudas → Pagos por fecha**, cada fecha de vencimiento tiene **Pagar corte
 - **Pagar mi parte**: sale de tu bolsillo solo tu fracción de cada cuota. En una deuda que
   compartes, la parte de la otra persona **sigue debiéndose y sigue apareciendo**; no se le
   perdona por pagar tu mitad.
-- **Pagar todo**: adelantas también lo de los demás. Queda registrado como **abono de cada
-  persona** en su deuda compartida, así que su saldo baja y el tuyo no queda inflado.
+- **Pagar todo**: adelantas también lo de los demás. Baja el saldo de la tarjeta, pero la persona
+  **te la sigue debiendo**: su deuda compartida no cambia y ya no se crean abonos suyos.
 
 Sin esto, pagar el corte te castigaba dos veces: la transferencia bajaba tu líquido y las cuotas
 seguían restándose en la proyección, además de disparar el aviso rojo de "saldo insuficiente".
 
 - Una deuda 100 % ajena no entra (de ahí no sale plata tuya).
-- Lo que pagaste queda como lote con **Deshacer**, que borra marcas, movimiento y abonos en una
-  sola transacción.
+- Lo que pagaste queda como lote con **Deshacer**, que borra marcas y movimiento en una sola
+  transacción.
 - El saldo de la deuda baja aunque la cuota venza en el futuro: pagaste, ya no lo debés.
 
 ### Normativa colombiana

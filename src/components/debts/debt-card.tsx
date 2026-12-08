@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { DebtDialog } from "@/components/debts/debt-dialog";
 import { AmortizationDialog } from "@/components/debts/amortization-dialog";
+import { SharePayMode } from "@/components/debts/share-pay-mode";
 import { SharePaymentDialog } from "@/components/debts/share-payment-dialog";
 
 const TYPE_LABEL: Record<DebtType, string> = {
@@ -179,7 +180,8 @@ export function DebtCard({
           </div>
           <div className="mt-1.5 flex flex-col gap-1.5">
             {debt.shares.map((share) => (
-              <div key={share.id} className="flex items-center justify-between gap-2">
+              <div key={share.id} className="flex flex-col gap-0.5">
+              <div className="flex items-center justify-between gap-2">
                 <span className="min-w-0 truncate">
                   {share.member_name}
                   <span className="text-[10px] text-muted-foreground">
@@ -191,23 +193,31 @@ export function DebtCard({
                   </span>
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5">
-                  <span className="tabular text-[10px]">
-                    {share.pending && share.pending > 0
-                      ? formatMoney(share.pending)
-                      : "Pagado"}
-                  </span>
+                  {share.pending && share.pending > 0 ? (
+                    <span className="tabular text-[10px]">{formatMoney(share.pending)}</span>
+                  ) : null}
                   {share.pending && share.pending > 0 ? (
                     <SharePaymentDialog
                       share={share}
                       accounts={accounts}
-                      defaultAccountId={debt.accountId}
                     />
                   ) : (
                     <Badge tone="positive" className="px-1.5 py-0 text-[9px]">
-                      Al día
+                      Pagado
                     </Badge>
                   )}
                 </span>
+              </div>
+              {share.pending && share.pending > 0 ? (
+                <div className="flex items-center justify-between gap-2">
+                  <SharePayMode share={share} />
+                  {share.overdue ? (
+                    <span className="tabular text-[10px] text-warning">
+                      Vencido {formatMoney(share.overdue)}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
               </div>
             ))}
           </div>

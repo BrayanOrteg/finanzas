@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db, lastId } from "@/lib/db";
+import { deleteShareMovements } from "@/lib/share-payments";
 import type { ActionResult } from "@/lib/types";
 
 const memberSchema = z.object({
@@ -49,13 +50,7 @@ export async function deleteFamilyMember(id: number): Promise<ActionResult> {
         WHERE member_id = ? AND transaction_id IS NOT NULL AND counted_in_account = 0
       )`,
     ).run(id);
-    db.prepare(
-      `DELETE FROM transactions WHERE id IN (
-        SELECT p.transaction_id FROM debt_share_payments p
-        JOIN debt_shares s ON s.id = p.share_id
-        WHERE s.member_id = ? AND p.transaction_id IS NOT NULL
-      )`,
-    ).run(id);
+    deleteShareMovements("s.member_id = ?", id);
     db.prepare("DELETE FROM family_members WHERE id = ?").run(id);
     revalidatePath("/", "layout");
     return { ok: true };
