@@ -2,9 +2,10 @@
 
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
-import { db, lastId } from "@/lib/db";
+import { db, lastId, tx } from "@/lib/db";
+import { setFamilyPaid } from "@/lib/family-payments";
 import { deleteShareMovements } from "@/lib/share-payments";
-import type { ActionResult } from "@/lib/types";
+import type { ActionResult, FamilyEntry } from "@/lib/types";
 
 const memberSchema = z.object({
   id: z.number().int().positive().optional(),
@@ -44,6 +45,12 @@ export async function saveFamilyMember(
 export async function deleteFamilyMember(id: number): Promise<ActionResult> {
   try {
     // Los movimientos que creó la app para este familiar se van con él.
+    db.prepare(
+      `DELETE FROM transactions WHERE family_entry_id IN (
+        SELECT id FROM family_entries
+        WHERE member_id = ? AND transaction_id IS NOT NULL AND counted_in_account = 0
+      )`,
+    ).run(id);
     db.prepare(
       `DELETE FROM transactions WHERE id IN (
         SELECT transaction_id FROM family_entries
@@ -187,27 +194,61 @@ export async function saveFamilyEntry(
   }
 }
 
+const familyPaymentSchema = z.object({
+  entryId: z.number().int().positive(),
+  amount: z.number().int().positive("Monto inválido"),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  /** Cuenta que se mueve; null = cruce de cuentas, sin movimiento. */
+  accountId: z.number().int().positive().nullable(),
+});
+
+/**
+ * Abono de un préstamo familiar. Mueve la cuenta elegida: entra si te pagan,
+ * sale si pagas tú. Va con origin 'share' porque devolver un préstamo no es
+ * ingreso ni gasto: si contara, inflaría tus promedios del mes.
+ */
 export async function registerFamilyPayment(
-  id: number,
-  amount: number,
+  input: z.input<typeof familyPaymentSchema>,
 ): Promise<ActionResult> {
-  if (!Number.isFinite(amount) || amount <= 0) {
-    return { ok: false, error: "Monto inválido" };
+  const parsed = familyPaymentSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message ?? "Datos inválidos" };
   }
+  const data = parsed.data;
   try {
-    const row = db
-      .prepare("SELECT amount, paid_amount FROM family_entries WHERE id = ?")
-      .get(id) as { amount: number; paid_amount: number } | undefined;
-    if (!row) return { ok: false, error: "Registro no encontrado" };
-    const paid = Math.min(row.amount, Number(row.paid_amount) + Math.round(amount));
-    const status = paid >= row.amount ? "settled" : paid > 0 ? "partial" : "pending";
-    db.prepare("UPDATE family_entries SET paid_amount = ?, status = ? WHERE id = ?").run(
-      paid,
-      status,
-      id,
-    );
-    revalidatePath("/", "layout");
-    return { ok: true };
+    const result = tx((): ActionResult => {
+      const row = db
+        .prepare(
+          `SELECT e.*, m.name AS member_name FROM family_entries e
+           JOIN family_members m ON m.id = e.member_id WHERE e.id = ?`,
+        )
+        .get(data.entryId) as unknown as FamilyEntry | undefined;
+      if (!row) return { ok: false, error: "Registro no encontrado" };
+      if (data.amount > row.amount - row.paid_amount) {
+        return { ok: false, error: "El abono supera lo que falta por pagar" };
+      }
+      if (data.accountId !== null) {
+        const theyPay = row.direction === "they_owe_me";
+        const label = theyPay ? `Abono de ${row.member_name}` : `Abono a ${row.member_name}`;
+        db.prepare(
+          `INSERT INTO transactions
+            (date, type, amount, account_id, family_member_id, scope, counted, origin, description, source, family_entry_id)
+           VALUES (?, ?, ?, ?, ?, 'family', 1, 'share', ?, 'manual', ?)`,
+        ).run(
+          data.date,
+          theyPay ? "income" : "expense",
+          data.amount,
+          data.accountId,
+          row.member_id,
+          `${label} · ${row.description || "Préstamo"}`.slice(0, 200),
+          row.id,
+        );
+      }
+      setFamilyPaid(row.id, data.amount);
+      return { ok: true };
+    });
+    if (result.ok) revalidatePath("/", "layout");
+    return result;
   } catch (error) {
     console.error(error);
     return { ok: false, error: "No se pudo registrar el abono" };
@@ -229,6 +270,8 @@ export async function deleteFamilyEntry(id: number): Promise<ActionResult> {
     // elimina con el registro. Si el usuario ya lo tenía, se conserva.
     if (row.transaction_id && row.counted_in_account === 0) {
       db.prepare("DELETE FROM transactions WHERE id = ?").run(row.transaction_id);
+      // Sin el préstamo, sus abonos sobran: dejarlos inflaría la cuenta.
+      db.prepare("DELETE FROM transactions WHERE family_entry_id = ?").run(id);
     }
     db.prepare("DELETE FROM family_entries WHERE id = ?").run(id);
     revalidatePath("/", "layout");

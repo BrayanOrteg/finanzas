@@ -398,7 +398,7 @@ export function FamilyView({
                             <TableCell className="text-right">
                               <div className="flex items-center justify-end gap-0.5">
                                 {pendingAmount > 0 ? (
-                                  <FamilyPaymentDialog entry={entry} />
+                                  <FamilyPaymentDialog entry={entry} accounts={accounts} />
                                 ) : null}
                                 <FamilyEntryDialog
                                   members={members}

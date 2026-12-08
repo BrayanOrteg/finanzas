@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db, lastId, tx } from "@/lib/db";
+import { setFamilyPaid } from "@/lib/family-payments";
 import { deleteShareMovements } from "@/lib/share-payments";
 import type { ActionResult } from "@/lib/types";
 
@@ -112,6 +113,11 @@ export async function deleteTransaction(id: number): Promise<ActionResult> {
         deleteShareMovements("p.id = ?", payment.id);
         db.prepare("DELETE FROM debt_share_payments WHERE id = ?").run(payment.id);
       }
+      // Lo mismo con el abono de un préstamo familiar: vuelve a quedar pendiente.
+      const repayment = db
+        .prepare("SELECT family_entry_id, amount FROM transactions WHERE id = ?")
+        .get(id) as { family_entry_id: number | null; amount: number } | undefined;
+      if (repayment?.family_entry_id) setFamilyPaid(repayment.family_entry_id, -repayment.amount);
       db.prepare("DELETE FROM transactions WHERE id = ?").run(id);
     });
     revalidatePath("/", "layout");

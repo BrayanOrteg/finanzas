@@ -87,6 +87,8 @@ CREATE TABLE IF NOT EXISTS transactions (
   recurring_id INTEGER REFERENCES recurring_rules(id) ON DELETE SET NULL,
   -- Lote de "pagar este corte": al borrar el lote se borran estos movimientos.
   payment_batch_id INTEGER REFERENCES debt_payment_batches(id) ON DELETE CASCADE,
+  -- Abono de un préstamo familiar: al borrar el movimiento, el abono se deshace.
+  family_entry_id INTEGER REFERENCES family_entries(id) ON DELETE SET NULL,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

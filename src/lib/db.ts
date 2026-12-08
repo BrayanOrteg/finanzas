@@ -65,6 +65,7 @@ function migrate(database: DatabaseSync) {
     ["wishlist_items", "purchased_debt_id", "INTEGER REFERENCES debts(id) ON DELETE SET NULL"],
     ["transactions", "payment_batch_id", "INTEGER REFERENCES debt_payment_batches(id) ON DELETE CASCADE"],
     ["debt_share_payments", "batch_id", "INTEGER REFERENCES debt_payment_batches(id) ON DELETE CASCADE"],
+    ["transactions", "family_entry_id", "INTEGER REFERENCES family_entries(id) ON DELETE SET NULL"],
     ["debt_shares", "pay_mode", "TEXT NOT NULL DEFAULT 'manual'"],
     ["debt_shares", "auto_since", "TEXT"],
     ["debt_share_payments", "due_date", "TEXT"],

@@ -326,6 +326,12 @@ El abono crea el movimiento correspondiente (ingreso en la cuenta o transferenci
 queda el historial con fecha y monto. Si borras el abono, se borra también el movimiento que creó
 la app.
 
+### Abonos de préstamos familiares
+
+En Familia, *Abonar* mueve la cuenta que elijas (por defecto, la del préstamo): entra si te pagan
+y sale si pagas tú. No cuenta como ingreso ni gasto del mes. Con *Cruce de cuentas* solo baja lo
+pendiente. Si borras ese movimiento, el préstamo vuelve a quedar pendiente.
+
 ### Pago manual, automático o sin cuotas
 
 Cada persona elige en cada deuda cómo se registran sus pagos:
