@@ -157,7 +157,7 @@ export type DebtShare = {
   total?: number;
   paid?: number;
   pending?: number;
-  /** Pendiente solo de capital (sin intereses futuros). */
+  /** Pendiente que ya está en el saldo del banco (sin intereses futuros). */
   principalPending?: number;
   payments?: DebtSharePayment[];
   debt_name?: string;

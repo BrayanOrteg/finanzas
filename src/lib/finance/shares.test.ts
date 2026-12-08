@@ -50,7 +50,7 @@ test("pagar tu mitad no toca la ajena; adelantarla baja el banco", () => {
   assert.deepEqual(split(half, [], [["2026-10-04", 300_000]], before), { own: 300_000, others: 300_000 });
 });
 
-test("con intereses, el pago va primero a capital y el interés queda al final", () => {
+test("quien solo paga capital sigue debiendo los intereses ya cobrados", () => {
   const withInterest = buildSchedule({
     principal: 1_200_000, annualRateEa: 24, termMonths: 12,
     startDate: "2026-03-13", firstPaymentDate: "2026-04-04",
@@ -60,7 +60,7 @@ test("con intereses, el pago va primero a capital y el interés queda al final",
     schedule: withInterest, principal: 1_200_000, asOf: "2027-04-01", paidAmounts: new Map(),
     shares: [{ ...whole, payments }],
   });
-  assert.equal(result.others, 0);
+  assert.equal(result.others, withInterest.totalInterest);
   assert.deepEqual(openInstallments(whole, withInterest, payments), []);
 });
 
@@ -74,4 +74,17 @@ test("cuotas abiertas: la ligada se cierra, el abono libre cubre la más vieja",
     { date: "2026-12-04", amount: 300_000 },
   ]);
   assert.deepEqual(openInstallments(whole, schedule, [pay(900_000)]), []);
+});
+
+test("quien paga la cuota completa debe justo el saldo del cronograma", () => {
+  const loan = buildSchedule({
+    principal: 1_200_000, annualRateEa: 24, termMonths: 12,
+    startDate: "2026-03-13", firstPaymentDate: "2026-04-04",
+  });
+  const payments = loan.rows.slice(0, 5).map((row) => pay(row.payment, { due_date: row.date }));
+  const result = splitDebtBalance({
+    schedule: loan, principal: 1_200_000, asOf: "2026-08-10", paidAmounts: new Map(),
+    shares: [{ ...whole, payments }],
+  });
+  assert.equal(result.others, loan.rows[4].balance);
 });

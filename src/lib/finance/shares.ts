@@ -41,9 +41,23 @@ export function scheduleObligation(schedule: { rows: Array<{ payment: number }> 
   return schedule.rows.reduce((sum, row) => sum + row.payment, 0);
 }
 
-/** Capital que le toca a una parte (su total sin los intereses). */
-export function shareCapital(total: number, principal: number, obligation: number): number {
-  return obligation > 0 ? Math.round((total * principal) / obligation) : total;
+/**
+ * Lo que el banco ya cargó de una parte: su capital más los intereses de las
+ * cuotas que ya pasaron. Esos intereses están en el saldo de la tarjeta y son de
+ * esa persona; los futuros todavía no existen para el banco.
+ */
+export function shareCharged(
+  total: number,
+  principal: number,
+  schedule: { rows: Array<{ date: string; payment: number; interest: number }> },
+  asOf: string,
+): number {
+  const obligation = scheduleObligation(schedule);
+  if (obligation <= 0) return total;
+  const interest = schedule.rows
+    .filter((row) => row.date <= asOf)
+    .reduce((sum, row) => sum + row.interest, 0);
+  return Math.min(total, Math.round((total * (principal + interest)) / obligation));
 }
 
 /**
@@ -51,8 +65,7 @@ export function shareCapital(total: number, principal: number, obligation: numbe
  * - Tu parte baja con el cronograma (cuota vencida o marcada como pagada).
  * - La parte de otra persona baja SOLO con plata que llegó a la tarjeta: un
  *   pago suyo o un adelanto tuyo. Que venza la cuota no significa que pagó.
- * Los pagos se aplican primero a capital: así la deuda baja exactamente lo
- * mismo que el saldo de la tarjeta, y el interés queda para el final.
+ *   Incluye los intereses que el banco ya cobró y esa persona no ha pagado.
  */
 export function splitDebtBalance(input: {
   schedule: AmortizationResult;
@@ -88,7 +101,7 @@ export function splitDebtBalance(input: {
         share.card_id === null ? payment.batch_id === null : paymentReachedCard(payment),
       )
       .reduce((acc, payment) => acc + payment.amount, 0);
-    return sum + Math.max(0, shareCapital(total, principal, obligation) - reached);
+    return sum + Math.max(0, shareCharged(total, principal, schedule, asOf) - reached);
   }, 0);
   return { own, others: Math.max(0, others - advanced) };
 }

@@ -44,7 +44,7 @@ import { nextStatementDate, paymentDateForStatement } from "@/lib/finance/card";
 import {
   openInstallments,
   scheduleObligation,
-  shareCapital,
+  shareCharged,
   shareTotal,
   splitDebtBalance,
 } from "@/lib/finance/shares";
@@ -910,7 +910,7 @@ export function getDebtShares(
   return sharesWithPayments().map((share) => {
     const paid = share.payments.reduce((sum, payment) => sum + payment.amount, 0);
     let total = Math.max(0, share.share_amount ?? 0);
-    let capital = total;
+    let charged = total;
     let open: DebtShare["openInstallments"] = [];
     const debt = share.debt_id ? debtsById.get(share.debt_id) : undefined;
     if (share.debt_id) {
@@ -920,7 +920,7 @@ export function getDebtShares(
       // de registrar la deuda se anota como abono "solo anotar".
       const obligation = debt ? scheduleObligation(debt.schedule) : 0;
       total = shareTotal(share, obligation);
-      capital = debt ? shareCapital(total, debt.principal, obligation) : total;
+      charged = debt ? shareCharged(total, debt.principal, debt.schedule, asOf) : total;
       open = debt && share.pay_mode !== "free" ? openInstallments(share, debt.schedule, share.payments) : [];
     }
     return {
@@ -928,9 +928,9 @@ export function getDebtShares(
       paid,
       total,
       pending: Math.max(0, total - paid),
-      // Para restar de tu deuda se usa solo el capital, y los abonos van primero
-      // a capital: igual que bajan el saldo de la tarjeta.
-      principalPending: Math.max(0, capital - paid),
+      // Para restar de tu deuda: capital más intereses que el banco ya cobró.
+      // Los futuros no, porque todavía no están en el saldo de la tarjeta.
+      principalPending: Math.max(0, charged - paid),
       openInstallments: open,
       overdue: open
         .filter((item) => item.date <= asOf)

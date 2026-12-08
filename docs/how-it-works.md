@@ -308,8 +308,8 @@ Cómo se refleja:
 
 La cuota de tu parte sigue el cronograma (vence o la marcas como pagada); la parte ajena
 **solo baja con plata que llegó a la tarjeta** (un pago suyo o un adelanto tuyo). Que la cuota
-venza no significa que la persona pagó. Los pagos se aplican primero a capital, así la deuda baja
-lo mismo que el saldo de la tarjeta.
+venza no significa que la persona pagó. Su parte incluye los
+intereses de las cuotas que ya pasaron: el banco ya los cobró y están en el saldo de la tarjeta.
 
 Para **registrar un abono** de esa persona usa *Me pagó* (en la deuda, en la tarjeta o en
 Familia). Eliges la cuota que cierra o *Abono libre*, y cómo pagó:
