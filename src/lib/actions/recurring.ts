@@ -6,6 +6,7 @@ import { db, lastId, tx } from "@/lib/db";
 import { postAutoShares } from "@/lib/share-payments";
 import { nextSalaryDate } from "@/lib/finance/calendar";
 import { addFrequency, addMonthsISO, clampDayOfMonth, todayISO } from "@/lib/finance/dates";
+import { nextReserveDate } from "@/lib/finance/reserves";
 import { getSettings } from "@/lib/queries";
 import type { ActionResult } from "@/lib/types";
 
@@ -23,6 +24,8 @@ const ruleSchema = z.object({
   startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   autoPost: z.boolean().default(true),
+  /** Apartar la plata y descontarla solo cuando se use. */
+  reserve: z.boolean().default(false),
 });
 
 export type RecurringInput = z.input<typeof ruleSchema>;
@@ -49,6 +52,11 @@ export async function saveRecurringRule(
   if (data.type === "transfer" && !data.toAccountId) {
     return { ok: false, error: "Selecciona la cuenta destino" };
   }
+  if (data.reserve && data.type !== "expense") {
+    return { ok: false, error: "Solo se puede apartar plata para un gasto" };
+  }
+  // Un apartado nunca se registra solo: eso es justo lo que evita.
+  const autoPost = data.autoPost && !data.reserve;
   let nextRun = firstRun(data.startDate, data.frequency, data.dayOfMonth);
 
   try {
@@ -57,7 +65,7 @@ export async function saveRecurringRule(
       // registró: el siguiente arranque duplicaría ese movimiento.
       const previous = db
         .prepare(
-          `SELECT start_date, frequency, interval_count, day_of_month, next_run,
+          `SELECT start_date, frequency, interval_count, day_of_month, next_run, reserve,
              (SELECT MAX(date) FROM transactions WHERE recurring_id = r.id) AS last_posted
            FROM recurring_rules r WHERE id = ?`,
         )
@@ -68,6 +76,7 @@ export async function saveRecurringRule(
             interval_count: number;
             day_of_month: number | null;
             next_run: string;
+            reserve: number;
             last_posted: string | null;
           }
         | undefined;
@@ -82,7 +91,8 @@ export async function saveRecurringRule(
       }
       // En reglas mensuales basta con que ese mes ya esté registrado: mover el
       // día del 27 al 30 no debe cobrar noviembre dos veces.
-      const posted = previous?.last_posted ?? null;
+      // Un apartado se usa en cualquier fecha: ahí manda `next_run`.
+      const posted = data.reserve ? null : (previous?.last_posted ?? null);
       const alreadyPosted = (date: string) =>
         posted !== null &&
         (data.frequency === "monthly"
@@ -94,10 +104,24 @@ export async function saveRecurringRule(
           nextRun = clampDayOfMonth(nextRun, data.dayOfMonth);
         }
       }
+      // Si dejaba de apartarse con uno abierto, los meses que pasaron sin usarlo
+      // se registrarían todos de golpe.
+      if (previous?.reserve && !data.reserve && nextRun <= todayISO()) {
+        nextRun = nextReserveDate(
+          {
+            next_run: nextRun,
+            end_date: null,
+            frequency: data.frequency,
+            interval_count: data.intervalCount,
+            day_of_month: data.dayOfMonth ?? null,
+          },
+          todayISO(),
+        );
+      }
       db.prepare(
         `UPDATE recurring_rules SET name = ?, type = ?, amount = ?, account_id = ?, to_account_id = ?,
           category_id = ?, frequency = ?, interval_count = ?, day_of_month = ?, start_date = ?,
-          end_date = ?, next_run = ?, auto_post = ? WHERE id = ?`,
+          end_date = ?, next_run = ?, auto_post = ?, reserve = ? WHERE id = ?`,
       ).run(
         data.name,
         data.type,
@@ -111,7 +135,8 @@ export async function saveRecurringRule(
         data.startDate,
         data.endDate ?? null,
         nextRun,
-        data.autoPost ? 1 : 0,
+        autoPost ? 1 : 0,
+        data.reserve ? 1 : 0,
         data.id,
       );
       revalidatePath("/", "layout");
@@ -121,8 +146,8 @@ export async function saveRecurringRule(
     const result = db.prepare(
       `INSERT INTO recurring_rules
         (name, type, amount, account_id, to_account_id, category_id, frequency, interval_count,
-         day_of_month, start_date, end_date, next_run, auto_post)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         day_of_month, start_date, end_date, next_run, auto_post, reserve)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       data.name,
       data.type,
@@ -136,7 +161,8 @@ export async function saveRecurringRule(
       data.startDate,
       data.endDate ?? null,
       nextRun,
-      data.autoPost ? 1 : 0,
+      autoPost ? 1 : 0,
+      data.reserve ? 1 : 0,
     );
     revalidatePath("/", "layout");
     return { ok: true, data: lastId(result) };
@@ -207,6 +233,7 @@ type DueRule = {
   next_run: string;
   skipped_month: string | null;
   active: number;
+  reserve: number;
 };
 
 export async function postDueRecurring(): Promise<
@@ -217,7 +244,7 @@ export async function postDueRecurring(): Promise<
     .prepare(
       // auto_post = 0 es una decisión del usuario: el recurrente se muestra en
       // el calendario pero no se registra solo al aplicar pendientes.
-      "SELECT * FROM recurring_rules WHERE active = 1 AND auto_post = 1 AND next_run <= ? ORDER BY next_run",
+      "SELECT * FROM recurring_rules WHERE active = 1 AND auto_post = 1 AND reserve = 0 AND next_run <= ? ORDER BY next_run",
     )
     .all(today) as unknown as DueRule[];
 
@@ -289,6 +316,7 @@ export async function postRecurringNow(id: number): Promise<ActionResult> {
     .prepare("SELECT * FROM recurring_rules WHERE id = ?")
     .get(id) as unknown as DueRule | undefined;
   if (!rule) return { ok: false, error: "Recurrente no encontrado" };
+  if (rule.reserve) return { ok: false, error: "Es un apartado: regístralo con “Lo usé”" };
 
   try {
     tx(() => {
@@ -318,6 +346,72 @@ export async function postRecurringNow(id: number): Promise<ActionResult> {
   } catch (error) {
     console.error(error);
     return { ok: false, error: "No se pudo registrar el movimiento" };
+  }
+}
+
+const reserveUseSchema = z.object({
+  id: z.number().int().positive(),
+  amount: z.number().int().positive("El monto debe ser mayor a cero"),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
+
+function findReserve(id: number): DueRule | undefined {
+  return db
+    .prepare("SELECT * FROM recurring_rules WHERE id = ? AND reserve = 1")
+    .get(id) as unknown as DueRule | undefined;
+}
+
+/** Cierra el apartado vigente y programa el siguiente. */
+function closeReserve(rule: DueRule, closedOn: string): void {
+  const next = nextReserveDate(rule, closedOn);
+  const active = rule.end_date && next > rule.end_date ? 0 : rule.active;
+  db.prepare("UPDATE recurring_rules SET next_run = ?, active = ? WHERE id = ?").run(
+    next,
+    active,
+    rule.id,
+  );
+}
+
+/** "Lo usé": registra el gasto real y cierra el apartado (lo que sobre queda libre). */
+export async function spendReserve(
+  input: z.input<typeof reserveUseSchema>,
+): Promise<ActionResult> {
+  const parsed = reserveUseSchema.safeParse(input);
+  if (!parsed.success) {
+    return { ok: false, error: parsed.error.issues[0]?.message ?? "Datos inválidos" };
+  }
+  const { id, amount, date } = parsed.data;
+  if (date > todayISO()) return { ok: false, error: "La fecha no puede ser futura" };
+  const rule = findReserve(id);
+  if (!rule) return { ok: false, error: "Apartado no encontrado" };
+  try {
+    tx(() => {
+      db.prepare(
+        `INSERT INTO transactions
+          (date, type, amount, account_id, to_account_id, category_id, scope, description, source, recurring_id)
+         VALUES (?, 'expense', ?, ?, NULL, ?, 'personal', ?, 'recurring', ?)`,
+      ).run(date, amount, rule.account_id, rule.category_id, rule.name, rule.id);
+      closeReserve(rule, date);
+    });
+    revalidatePath("/", "layout");
+    return { ok: true };
+  } catch (error) {
+    console.error(error);
+    return { ok: false, error: "No se pudo registrar el uso" };
+  }
+}
+
+/** "Liberar": la plata vuelve a estar disponible sin registrar ningún gasto. */
+export async function releaseReserve(id: number): Promise<ActionResult> {
+  const rule = findReserve(id);
+  if (!rule) return { ok: false, error: "Apartado no encontrado" };
+  try {
+    closeReserve(rule, todayISO());
+    revalidatePath("/", "layout");
+    return { ok: true };
+  } catch (error) {
+    console.error(error);
+    return { ok: false, error: "No se pudo liberar el apartado" };
   }
 }
 

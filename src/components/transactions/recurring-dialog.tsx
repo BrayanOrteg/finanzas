@@ -74,6 +74,7 @@ export function RecurringDialog({
   const [startDate, setStartDate] = useState(initial?.start_date ?? todayISO());
   const [endDate, setEndDate] = useState(initial?.end_date ?? "");
   const [autoPost, setAutoPost] = useState(Boolean(initial?.auto_post ?? 1));
+  const [reserve, setReserve] = useState(Boolean(initial?.reserve));
   const [pending, startTransition] = useTransition();
   const router = useRouter();
   const accountsSignature = accounts.map((account) => account.id).join(",");
@@ -96,6 +97,7 @@ export function RecurringDialog({
     setStartDate(initial?.start_date ?? todayISO());
     setEndDate(initial?.end_date ?? "");
     setAutoPost(Boolean(initial?.auto_post ?? 1));
+    setReserve(Boolean(initial?.reserve));
   }, [open, initial, accountsSignature]);
 
   const parsedAmount = parseAmountToCents(amount);
@@ -146,6 +148,7 @@ export function RecurringDialog({
         startDate,
         endDate: endDate || null,
         autoPost,
+        reserve: type === "expense" && reserve,
       });
       if (!result.ok) {
         toast.error(result.error);
@@ -171,8 +174,7 @@ export function RecurringDialog({
         <DialogHeader>
           <DialogTitle>{initial ? "Editar recurrente" : "Nuevo movimiento recurrente"}</DialogTitle>
           <DialogDescription>
-            Se registrará automáticamente en la fecha programada. Ideal para salario, arriendo y
-            suscripciones.
+            Se registra solo en la fecha programada, o aparta la plata hasta que la uses.
           </DialogDescription>
         </DialogHeader>
 
@@ -324,15 +326,34 @@ export function RecurringDialog({
             </Field>
           </div>
 
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={autoPost}
-              onChange={(event) => setAutoPost(event.target.checked)}
-              className="h-3.5 w-3.5 accent-[var(--primary)]"
-            />
-            Registrar automáticamente cuando llegue la fecha
-          </label>
+          {type === "expense" ? (
+            <label className="flex cursor-pointer items-start gap-2 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={reserve}
+                onChange={(event) => setReserve(event.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 accent-[var(--primary)]"
+              />
+              <span>
+                Solo apartar la plata, no descontarla
+                <span className="mt-0.5 block text-[10px] leading-relaxed">
+                  Se resta de lo disponible, pero sigue en tu cuenta hasta que marques “Lo usé”. Si
+                  no la usas, el mes siguiente no se aparta otra vez.
+                </span>
+              </span>
+            </label>
+          ) : null}
+          {type === "expense" && reserve ? null : (
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={autoPost}
+                onChange={(event) => setAutoPost(event.target.checked)}
+                className="h-3.5 w-3.5 accent-[var(--primary)]"
+              />
+              Registrar automáticamente cuando llegue la fecha
+            </label>
+          )}
 
           <DialogFooter className="mt-1">
             <Button variant="ghost" onClick={() => setOpen(false)} disabled={pending}>

@@ -214,6 +214,8 @@ export type RecurringRule = {
   skipped_month: string | null;
   active: number;
   auto_post: number;
+  /** 1 = se aparta y solo se descuenta cuando se usa (ver finance/reserves). */
+  reserve: number;
   created_at: string;
   account_name?: string;
   category_name?: string;

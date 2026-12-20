@@ -104,7 +104,11 @@ export function MoneyAvailableDialog({
                     className="flex items-center justify-between gap-2 text-[11px]"
                   >
                     <span className="min-w-0 truncate text-muted-foreground">
-                      <span className="capitalize">{formatDate(event.date, "d MMM")}</span> ·{" "}
+                      {event.reserved ? null : (
+                        <>
+                          <span className="capitalize">{formatDate(event.date, "d MMM")}</span> ·{" "}
+                        </>
+                      )}
                       {event.label}
                     </span>
                     <span className="tabular shrink-0">{formatMoney(event.amount, { signed: true })}</span>

@@ -52,6 +52,7 @@ function migrate(database: DatabaseSync) {
   const additions: Array<[table: string, column: string, definition: string]> = [
     ["accounts", "unmodeled_other", "INTEGER NOT NULL DEFAULT 0"],
     ["recurring_rules", "skipped_month", "TEXT"],
+    ["recurring_rules", "reserve", "INTEGER NOT NULL DEFAULT 0"],
     ["debts", "payment_day", "INTEGER"],
     ["debts", "first_payment_date", "TEXT"],
     ["debts", "account_balance_mode", "TEXT NOT NULL DEFAULT 'auto'"],

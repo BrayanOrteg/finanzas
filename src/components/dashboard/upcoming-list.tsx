@@ -70,8 +70,10 @@ export function UpcomingList({
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-xs font-medium">{event.label}</p>
                     <p className="text-[10px] text-muted-foreground">
-                      {formatDate(event.date, "d MMM")}
-                      {days === 0
+                      {event.reserved ? "Ya apartado" : formatDate(event.date, "d MMM")}
+                      {event.reserved
+                        ? ""
+                        : days === 0
                         ? " · hoy"
                         : days === 1
                           ? " · mañana"

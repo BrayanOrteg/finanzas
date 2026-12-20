@@ -125,7 +125,7 @@ Secuencia que se puede verificar sola:
 | --- | --- |
 | **Resumen** | Tu mes: ingresos, gastos, flujo, dinero libre hasta el próximo pago de nómina, panorama de deudas, próximos pagos |
 | **Calendario** | Mes en rejilla con nómina, recurrentes, cuotas, recordatorios de tarjeta y compras planeadas; flujo día por día con el saldo proyectado. Cada día es clicable |
-| **Movimientos** | Registro manual, importación CSV con mapeo de columnas y vista previa, movimientos recurrentes (con "ya pagué este mes") |
+| **Movimientos** | Registro manual, importación CSV con mapeo de columnas y vista previa, movimientos recurrentes (con "ya pagué este mes") y apartados: plata reservada que solo se descuenta cuando la usas |
 | **Plan de compras** | Simula una compra en efectivo o con tarjeta antes de hacerla: cupo, ciclo de corte→pago, colchón de emergencia y saldo proyectado a la fecha de pago |
 | **Presupuestos** | Límites por categoría, copiado del mes anterior, avisos de exceso |
 | **Deudas** | Amortización francesa con tasa efectiva anual, cuota, intereses restantes, fecha de liberación, partes asignadas a otras personas con *Me pagó* y pago automático, historial de pagos |

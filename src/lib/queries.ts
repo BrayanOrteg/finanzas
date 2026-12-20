@@ -1500,7 +1500,7 @@ export function getUpcomingRecurring(month: string): RecurringRule[] {
      FROM recurring_rules r
      LEFT JOIN accounts a ON a.id = r.account_id
      LEFT JOIN categories c ON c.id = r.category_id
-     WHERE r.active = 1 AND r.next_run BETWEEN ? AND ?
+     WHERE r.active = 1 AND r.reserve = 0 AND r.next_run BETWEEN ? AND ?
        AND (r.skipped_month IS NULL OR substr(r.next_run, 1, 7) != r.skipped_month)
      ORDER BY r.next_run`,
     [start, end],

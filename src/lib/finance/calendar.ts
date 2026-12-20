@@ -3,7 +3,9 @@ import {
   addMonthsToKey,
   clampDayOfMonth,
   isoAddDays,
+  todayISO,
 } from "@/lib/finance/dates";
+import { reserveDateInRange, reserveIsOpen } from "@/lib/finance/reserves";
 
 export type CalendarEventKind =
   | "salary"
@@ -24,6 +26,8 @@ export type CalendarEvent = {
   /** Firmado: ingreso positivo, gasto negativo. 0 = recordatorio informativo. */
   amount: number;
   informational: boolean;
+  /** Plata ya apartada: pesa desde hoy, no es un pago con fecha. */
+  reserved?: boolean;
   meta?: string;
 };
 
@@ -67,6 +71,8 @@ export type RecurringLike = {
   end_date: string | null;
   next_run: string;
   skipped_month?: string | null;
+  /** 1 = se aparta en vez de descontarse (ver finance/reserves). */
+  reserve?: number;
 };
 
 export type DebtLike = {
@@ -311,6 +317,8 @@ export function debtPaymentsInRange(
 export function buildCalendarEvents(input: {
   from: string;
   to: string;
+  /** Hoy, para saber qué apartados están abiertos. */
+  today?: string;
   salaryDay: number | null;
   salaryDay2: number | null;
   monthlyIncome: number;
@@ -354,7 +362,24 @@ export function buildCalendarEvents(input: {
     });
   }
 
+  const today = input.today ?? todayISO();
   for (const rule of input.recurring) {
+    if (rule.reserve) {
+      const date = reserveDateInRange(rule, input.from, input.to, today);
+      if (date) {
+        events.push({
+          id: `reserve-${rule.id}-${date}`,
+          date,
+          kind: "expense",
+          label: `${reserveIsOpen(rule, today) ? "Apartado" : "Se aparta"}: ${rule.name}`,
+          amount: -rule.amount,
+          informational: false,
+          reserved: reserveIsOpen(rule, today),
+          meta: "Sigue en tu cuenta hasta que lo uses",
+        });
+      }
+      continue;
+    }
     for (const date of recurringOccurrences(rule, input.from, input.to)) {
       const sign = rule.type === "income" ? 1 : rule.type === "expense" ? -1 : 0;
       events.push({

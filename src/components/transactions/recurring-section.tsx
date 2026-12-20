@@ -9,13 +9,16 @@ import {
   deleteRecurringRule,
   postDueRecurring,
   postRecurringNow,
+  releaseReserve,
   setRecurringActive,
   setRecurringSkipped,
 } from "@/lib/actions/recurring";
 import { addFrequency, clampDayOfMonth, formatDate, nowMonthKey, todayISO } from "@/lib/finance/dates";
 import { formatMoney } from "@/lib/finance/money";
+import { reserveIsOpen } from "@/lib/finance/reserves";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { ReserveUseDialog } from "@/components/transactions/reserve-use-dialog";
 import { RecurringDialog } from "@/components/transactions/recurring-dialog";
 
 const FREQUENCY_LABEL: Record<string, string> = {
@@ -130,7 +133,9 @@ export function RecurringSection({
       ) : (
         <div className="divide-y divide-border/60">
           {rules.map((rule) => {
-            const paidThisMonth = rule.skipped_month === currentMonth;
+            const paidThisMonth = !rule.reserve && rule.skipped_month === currentMonth;
+            const reserveOpen =
+              Boolean(rule.reserve && rule.active) && reserveIsOpen(rule, todayISO());
             const schedule = recurringScheduleInfo(rule, todayISO());
             return (
             <div
@@ -144,7 +149,13 @@ export function RecurringSection({
                   <Badge tone={rule.active ? "positive" : "muted"}>
                     {rule.active ? "Activo" : "Pausado"}
                   </Badge>
-                  {paidThisMonth ? (
+                  {rule.reserve ? (
+                    reserveOpen ? (
+                      <Badge tone="info" title="Sigue en tu cuenta, pero no cuenta como disponible">
+                        Apartado
+                      </Badge>
+                    ) : null
+                  ) : paidThisMonth ? (
                     <Badge tone="info">
                       <Check className="h-3 w-3" />
                       Pagado este mes
@@ -161,7 +172,11 @@ export function RecurringSection({
                 <p className="mt-0.5 text-[10px] text-muted-foreground">
                   {FREQUENCY_LABEL[rule.frequency]}
                   {rule.interval_count > 1 ? ` · cada ${rule.interval_count}` : ""} ·{" "}
-                  {paidThisMonth
+                  {rule.reserve
+                    ? reserveOpen
+                      ? `Apartado desde ${formatDate(rule.next_run, "d MMM yyyy")}`
+                      : `Se aparta el ${formatDate(rule.next_run, "d MMM yyyy")}`
+                    : paidThisMonth
                     ? "No se cuenta este mes"
                     : `Próximo ${formatDate(schedule.next, "d MMM yyyy")}`}{" "}
                   · {rule.account_name}
@@ -181,28 +196,48 @@ export function RecurringSection({
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-1 sm:shrink-0">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 px-2 text-[10px]"
-                  disabled={pending && busy === rule.id}
-                  onClick={() =>
-                    run(
-                      () =>
-                        setRecurringSkipped(
-                          rule.id,
-                          paidThisMonth ? null : currentMonth,
-                        ),
-                      paidThisMonth
-                        ? "Se volverá a contar este mes"
-                        : "Marcado como pagado este mes",
-                      rule.id,
-                    )
-                  }
-                >
-                  <Check className="h-3 w-3" />
-                  {paidThisMonth ? "Desmarcar" : "Ya pagué"}
-                </Button>
+                {rule.reserve ? (
+                  <>
+                    <ReserveUseDialog rule={rule} />
+                    {reserveOpen ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-[10px]"
+                        title="La plata vuelve a estar disponible, sin registrar gasto"
+                        disabled={pending && busy === rule.id}
+                        onClick={() =>
+                          run(() => releaseReserve(rule.id), "Plata liberada", rule.id)
+                        }
+                      >
+                        Liberar
+                      </Button>
+                    ) : null}
+                  </>
+                ) : (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-[10px]"
+                    disabled={pending && busy === rule.id}
+                    onClick={() =>
+                      run(
+                        () =>
+                          setRecurringSkipped(
+                            rule.id,
+                            paidThisMonth ? null : currentMonth,
+                          ),
+                        paidThisMonth
+                          ? "Se volverá a contar este mes"
+                          : "Marcado como pagado este mes",
+                        rule.id,
+                      )
+                    }
+                  >
+                    <Check className="h-3 w-3" />
+                    {paidThisMonth ? "Desmarcar" : "Ya pagué"}
+                  </Button>
+                )}
                 <RecurringDialog
                   accounts={accounts}
                   categories={categories}
@@ -213,22 +248,24 @@ export function RecurringSection({
                     </Button>
                   }
                 />
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-7 w-7"
-                  aria-label="Registrar ahora"
-                  disabled={pending && busy === rule.id}
-                  onClick={() =>
-                    run(
-                      () => postRecurringNow(rule.id),
-                      "Movimiento registrado",
-                      rule.id,
-                    )
-                  }
-                >
-                  <Play className="h-3.5 w-3.5" />
-                </Button>
+                {rule.reserve ? null : (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7"
+                    aria-label="Registrar ahora"
+                    disabled={pending && busy === rule.id}
+                    onClick={() =>
+                      run(
+                        () => postRecurringNow(rule.id),
+                        "Movimiento registrado",
+                        rule.id,
+                      )
+                    }
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                  </Button>
+                )}
                 <Button
                   variant="ghost"
                   size="icon"

@@ -29,6 +29,11 @@ una base de datos SQLite en `data/finanzas.db`, sin nube, sin cuentas y sin tele
   deduplicación), filtros, edición, borrado y movimientos recurrentes. Cada recurrente se
   puede marcar como **pagado este mes** para que no se cuente en el calendario, la proyección
   ni en "aplicar pendientes".
+  Un gasto recurrente también puede ser un **apartado** ("Solo apartar la plata, no
+  descontarla"): desde su fecha se resta de lo disponible, del calendario y del plan, pero el
+  saldo de la cuenta no cambia. "Lo usé" registra el gasto por lo que de verdad salió (lo que
+  sobre queda libre) y "Liberar" devuelve la plata sin gasto. Mientras uno siga abierto no se
+  aparta otro, aunque pasen meses, y las proyecciones cuentan solo ese.
 - **Deudas**: amortización francesa con tasa EA (27,9 % por defecto), cuota, intereses,
   abonos extra, fecha de liberación y simulador de pago *avalancha* vs. *bola de nieve*. Puedes registrar una deuda
   **ya en curso**: escribe el capital original, el plazo total y las **cuotas ya pagadas**; la
