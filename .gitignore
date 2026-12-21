@@ -24,3 +24,7 @@ concepts_brief.md
 
 # Sistema operativo
 .DS_Store
+
+# Documentación de trabajo local (mapa del código, auditorías y planes): no se publica
+docs/interno/
+CLAUDE.local.md
