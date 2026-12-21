@@ -21,7 +21,12 @@ function createConnection(): DatabaseSync {
   database.exec("PRAGMA foreign_keys = ON;");
   database.exec("PRAGMA busy_timeout = 5000;");
   database.exec("PRAGMA synchronous = NORMAL;");
+  initDatabase(database);
+  return database;
+}
 
+/** Esquema, migraciones y datos por defecto. Sirve para una base nueva o vieja. */
+export function initDatabase(database: DatabaseSync): void {
   const schemaPath = path.join(process.cwd(), "src", "db", "schema.sql");
   const schema = fs.readFileSync(schemaPath, "utf8");
 
@@ -44,7 +49,6 @@ function createConnection(): DatabaseSync {
     }
     throw error;
   }
-  return database;
 }
 
 /** Agrega columnas nuevas a bases de datos que ya existían. */
@@ -160,7 +164,7 @@ const DEFAULT_CATEGORIES: Array<{
   { name: "Otros", kind: "expense", color: "#94a3b8", icon: "CircleEllipsis" },
 ];
 
-function seedDefaults(database: DatabaseSync) {
+export function seedDefaults(database: DatabaseSync) {
   const defaults: Record<string, string> = {
     profile_name: "",
     currency: "COP",
