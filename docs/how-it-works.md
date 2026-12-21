@@ -43,6 +43,8 @@ una base de datos SQLite en `data/finanzas.db`, sin nube, sin cuentas y sin tele
 - **Capacidad**: cuánto puedes endeudarte según tu ingreso, cuotas actuales y DTI máximo,
   con prueba de estrés.
 - **Proyección**: escenarios conservador/base/optimista con crecimiento de ingresos y gastos.
+  El ingreso de cada mes sale de tus recurrentes, igual que el calendario (sin la prima); si no
+  hay regla del sueldo, usa tu promedio de 3 meses. El gasto siempre es ese promedio.
 - **Prestaciones**: prima de servicios (proporcional a tu tiempo trabajado, con tu fecha de
   ingreso) y cesantías acumuladas. Los pagos de prima entran al calendario, al flujo de caja y a las
   proyecciones del plan de compras; las cesantías se ven aparte y no tocan tu liquidez.
@@ -178,6 +180,18 @@ La app trabaja con fechas reales, no solo con promedios:
   quincenal, defines un segundo día y el ingreso se reparte entre los dos pagos. Con esa
   fecha la app calcula el **dinero libre hasta el próximo pago** (saldo líquido menos las
   obligaciones que vencen antes de la nómina).
+- **La regla del sueldo**: la app mantiene un recurrente "Salario" (y "Salario (2º pago)" si te
+  pagan dos veces al mes) que registra el movimiento cuando llega el día. **Ajustes manda** sobre
+  su monto y su día; en Recurrentes puedes cambiarle el nombre, la cuenta o la categoría, y
+  pausarla, pero no eliminarla.
+  - Si cambias el día y ese día ya pasó este mes, el pago pendiente conserva su fecha y el día
+    nuevo rige desde el siguiente.
+  - Si pones el ingreso en cero, la regla se pausa; al volver a ponerlo, se reactiva.
+  - Si ya tenías una regla de sueldo, la app usa esa. Las que ella misma había duplicado
+    ("Salario" repetida) quedan en pausa, con un aviso en Recurrentes.
+- **Pausar un recurrente**: desde ese momento deja de contarse en calendario, plan, "libre este
+  mes" y proyección, todos a la vez. Con el sueldo en pausa tampoco se proyecta la prima. Al
+  reactivarlo sigue en la próxima fecha: lo que venció durante la pausa no se registra.
 - **Fechas de las cuotas**: en una **tarjeta**, la primera cuota sale del ciclo real
   (compra → corte → pago): una compra del 31 de octubre con corte el 14 y pago el 4 se paga el
   **4 de diciembre**. El diálogo muestra el ciclo calculado y las siguientes cuotas caen el
@@ -232,7 +246,8 @@ veces:
 - **Familia**: cada registro familiar puede vincularse a una cuenta y marcar si **el movimiento
   ya está registrado**. Si no lo está, la app crea el movimiento en la cuenta y lo vincula, de
   modo que la deuda familiar y el movimiento no se registren dos veces. Al eliminar el registro
-  familiar se elimina también el movimiento que creó la app (no los que registraste tú).
+  familiar se eliminan también los movimientos que creó la app (el del préstamo y los de sus
+  abonos); antes de borrar te dice cuántos son y cómo queda tu saldo disponible.
 
 ### Gasto del mes vs consumo con tarjeta
 
@@ -309,7 +324,7 @@ Cómo se refleja:
 | Deudas → *Tu deuda* | Tu parte (banco − partes de terceros), con el total del banco y cuánto te deben |
 | Tarjeta | Su saldo real del banco, sin cambios |
 | Familia | *Me deben* por persona, con la tabla **Deudas compartidas** (su parte, pagado, pendiente) |
-| Proyección | Usa tu parte de la deuda para el patrimonio |
+| Proyección | Usa tu parte de la deuda y de la cuota (también en el resumen) |
 
 La cuota de tu parte sigue el cronograma (vence o la marcas como pagada); la parte ajena
 **solo baja con plata que llegó a la tarjeta** (un pago suyo o un adelanto tuyo). Que la cuota

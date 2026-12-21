@@ -28,6 +28,7 @@ const PRESETS = [
 
 export function ProjectionView({
   defaultIncome,
+  incomeByMonth,
   defaultExpenses,
   defaultLiquid,
   familyNet,
@@ -36,6 +37,8 @@ export function ProjectionView({
   thirdPartyDebt = 0,
 }: {
   defaultIncome: number;
+  /** Ingreso programado mes a mes (con pausas); null = no hay regla del sueldo. */
+  incomeByMonth: number[] | null;
   defaultExpenses: number;
   defaultLiquid: number;
   familyNet: number;
@@ -45,6 +48,9 @@ export function ProjectionView({
 }) {
   const [horizon, setHorizon] = useState("12");
   const [income, setIncome] = useState(centsToInput(defaultIncome));
+  // Mientras no escribas un ingreso, cada mes usa el que tiene programado.
+  const [incomeEdited, setIncomeEdited] = useState(false);
+  const scheduledIncome = incomeEdited ? null : incomeByMonth;
   const [expenses, setExpenses] = useState(centsToInput(defaultExpenses));
   const [incomeGrowth, setIncomeGrowth] = useState("0");
   const [expenseGrowth, setExpenseGrowth] = useState("0");
@@ -56,7 +62,7 @@ export function ProjectionView({
       startMonth: nowMonthKey(),
       months: Number(horizon) || 12,
       liquidBalance: defaultLiquid,
-      monthlyIncome: Math.max(0, parseAmountToCents(income) ?? 0),
+      monthlyIncomeByMonth: scheduledIncome ?? [Math.max(0, parseAmountToCents(income) ?? 0)],
       monthlyExpenses: Math.max(0, parseAmountToCents(expenses) ?? 0),
       familyNet,
       incomeGrowthPct: Number(incomeGrowth) || 0,
@@ -66,7 +72,7 @@ export function ProjectionView({
       staticDebt,
       thirdPartyDebt,
     }),
-    [horizon, income, expenses, incomeGrowth, expenseGrowth, extraDebt, defaultLiquid, familyNet, debts, staticDebt, thirdPartyDebt],
+    [horizon, income, scheduledIncome, expenses, incomeGrowth, expenseGrowth, extraDebt, defaultLiquid, familyNet, debts, staticDebt, thirdPartyDebt],
   );
 
   const rows = useMemo(() => buildProjection(input), [input]);
@@ -101,10 +107,16 @@ export function ProjectionView({
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Ingreso mensual">
+              <Field
+                label="Ingreso mensual"
+                hint={scheduledIncome ? "Según tus recurrentes, mes a mes" : undefined}
+              >
                 <Input
                   value={income}
-                  onChange={(event) => setIncome(event.target.value)}
+                  onChange={(event) => {
+                    setIncome(event.target.value);
+                    setIncomeEdited(true);
+                  }}
                   inputMode="decimal"
                 />
               </Field>
@@ -175,8 +187,11 @@ export function ProjectionView({
             </div>
 
             <div className="rounded-xl border border-border bg-background/40 p-3 text-[10px] leading-relaxed text-muted-foreground">
-              La proyección usa tu promedio de los últimos 3 meses, tus deudas actuales y el plan de
-              pago simulado. No incluye imprevistos ni nuevas deudas.
+              {scheduledIncome
+                ? "La proyección usa los ingresos que tienes programados (si pausas el sueldo, esos meses no cuentan), tu gasto promedio de los últimos 3 meses"
+                : "La proyección usa tu promedio de los últimos 3 meses"}
+              , tus deudas actuales y el plan de pago simulado. No incluye imprevistos ni nuevas
+              deudas.
               {staticDebt > 0 ? (
                 <>
                   <br />

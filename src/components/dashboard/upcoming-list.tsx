@@ -13,10 +13,12 @@ import { Button } from "@/components/ui/button";
 export function UpcomingList({
   events,
   nextSalaryDate,
+  salaryPaused,
   daysToSalary,
 }: {
   events: CalendarEvent[];
   nextSalaryDate: string | null;
+  salaryPaused: boolean;
   daysToSalary: number | null;
 }) {
   const visible = events.filter((event) => event.kind !== "transfer").slice(0, 6);
@@ -107,7 +109,11 @@ export function UpcomingList({
           <span className="text-muted-foreground">
             Próximo salario:{" "}
             <span className="font-medium text-foreground">
-              {nextSalaryDate ? formatDate(nextSalaryDate) : "sin configurar"}
+              {nextSalaryDate
+                ? formatDate(nextSalaryDate)
+                : salaryPaused
+                  ? "en pausa"
+                  : "sin configurar"}
             </span>
           </span>
           {daysToSalary !== null ? (
@@ -119,8 +125,8 @@ export function UpcomingList({
                   : `en ${daysToSalary} días`}
             </Badge>
           ) : (
-            <Link href="/ajustes" className="text-primary">
-              Configurar →
+            <Link href={salaryPaused ? "/movimientos" : "/ajustes"} className="text-primary">
+              {salaryPaused ? "Reactivar →" : "Configurar →"}
             </Link>
           )}
         </div>

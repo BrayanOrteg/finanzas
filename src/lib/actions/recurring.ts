@@ -4,11 +4,17 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db, lastId, tx } from "@/lib/db";
 import { postAutoShares } from "@/lib/share-payments";
-import { nextSalaryDate } from "@/lib/finance/calendar";
-import { addFrequency, addMonthsISO, clampDayOfMonth, todayISO } from "@/lib/finance/dates";
+import {
+  addMonthsISO,
+  advanceRecurring,
+  clampDayOfMonth,
+  firstOccurrenceFrom,
+  todayISO,
+} from "@/lib/finance/dates";
 import { nextReserveDate } from "@/lib/finance/reserves";
-import { getSettings } from "@/lib/queries";
-import type { ActionResult } from "@/lib/types";
+import { setSetting } from "@/lib/queries";
+import { ADOPTION_NOTICE_KEY, ensureSalaryRule } from "@/lib/salary-rules";
+import type { ActionResult, RecurringRule } from "@/lib/types";
 
 const ruleSchema = z.object({
   id: z.number().int().positive().optional(),
@@ -49,6 +55,22 @@ export async function saveRecurringRule(
     return { ok: false, error: parsed.error.issues[0]?.message ?? "Datos inválidos" };
   }
   const data = parsed.data;
+  const managed = data.id
+    ? (db
+        .prepare("SELECT * FROM recurring_rules WHERE id = ? AND managed IS NOT NULL")
+        .get(data.id) as unknown as RecurringRule | undefined)
+    : undefined;
+  if (managed) {
+    // El sueldo se cambia en Ajustes: aquí solo nombre, cuenta, categoría, fin
+    // y registro automático.
+    data.type = "income";
+    data.amount = managed.amount;
+    data.frequency = managed.frequency;
+    data.intervalCount = managed.interval_count;
+    data.dayOfMonth = managed.day_of_month;
+    data.startDate = managed.start_date;
+    data.reserve = false;
+  }
   if (data.type === "transfer" && !data.toAccountId) {
     return { ok: false, error: "Selecciona la cuenta destino" };
   }
@@ -99,10 +121,11 @@ export async function saveRecurringRule(
           ? date.slice(0, 7) <= posted.slice(0, 7)
           : date <= posted);
       for (let guard = 0; alreadyPosted(nextRun) && guard < 3000; guard += 1) {
-        nextRun = addFrequency(nextRun, data.frequency, data.intervalCount);
-        if (data.frequency === "monthly" && data.dayOfMonth) {
-          nextRun = clampDayOfMonth(nextRun, data.dayOfMonth);
-        }
+        nextRun = advanceRecurring(nextRun, {
+          frequency: data.frequency,
+          interval_count: data.intervalCount,
+          day_of_month: data.dayOfMonth ?? null,
+        });
       }
       // Si dejaba de apartarse con uno abierto, los meses que pasaron sin usarlo
       // se registrarían todos de golpe.
@@ -174,7 +197,21 @@ export async function saveRecurringRule(
 
 export async function setRecurringActive(id: number, active: boolean): Promise<ActionResult> {
   try {
-    db.prepare("UPDATE recurring_rules SET active = ? WHERE id = ?").run(active ? 1 : 0, id);
+    const rule = db.prepare("SELECT * FROM recurring_rules WHERE id = ?").get(id) as unknown as
+      | DueRule
+      | undefined;
+    if (!rule) return { ok: false, error: "Recurrente no encontrado" };
+    // Lo que venció durante la pausa no ocurrió: al reactivar se salta. Un
+    // apartado conserva su fecha, porque ahí `next_run` dice si está abierto.
+    const nextRun =
+      active && !rule.active && !rule.reserve
+        ? firstOccurrenceFrom(rule.next_run, todayISO(), rule)
+        : rule.next_run;
+    db.prepare("UPDATE recurring_rules SET active = ?, next_run = ? WHERE id = ?").run(
+      active ? 1 : 0,
+      nextRun,
+      id,
+    );
     revalidatePath("/", "layout");
     return { ok: true };
   } catch (error) {
@@ -209,12 +246,32 @@ export async function setRecurringSkipped(
 
 export async function deleteRecurringRule(id: number): Promise<ActionResult> {
   try {
-    db.prepare("DELETE FROM recurring_rules WHERE id = ?").run(id);
+    const removed = db
+      .prepare("DELETE FROM recurring_rules WHERE id = ? AND managed IS NULL")
+      .run(id);
+    if (Number(removed.changes) === 0) {
+      return {
+        ok: false,
+        error: "No se puede eliminar: la regla del sueldo se cambia en Ajustes. Puedes pausarla.",
+      };
+    }
     revalidatePath("/", "layout");
     return { ok: true };
   } catch (error) {
     console.error(error);
     return { ok: false, error: "No se pudo eliminar" };
+  }
+}
+
+/** Cierra el aviso de reglas de sueldo duplicadas. */
+export async function dismissSalaryAdoptionNotice(): Promise<ActionResult> {
+  try {
+    setSetting(ADOPTION_NOTICE_KEY, "");
+    revalidatePath("/", "layout");
+    return { ok: true };
+  } catch (error) {
+    console.error(error);
+    return { ok: false, error: "No se pudo cerrar el aviso" };
   }
 }
 
@@ -270,10 +327,7 @@ export async function postDueRecurring(): Promise<
       while (next <= today && guard < 120) {
         // Mes marcado como pagado: no lo registres, pasa al siguiente.
         if (rule.skipped_month && next.slice(0, 7) === rule.skipped_month) {
-          next = addFrequency(next, rule.frequency, rule.interval_count);
-          if (rule.frequency === "monthly" && rule.day_of_month) {
-            next = clampDayOfMonth(next, rule.day_of_month);
-          }
+          next = advanceRecurring(next, rule);
           if (rule.end_date && next > rule.end_date) break;
           guard += 1;
           continue;
@@ -290,10 +344,7 @@ export async function postDueRecurring(): Promise<
         );
         count += 1;
         labels.push(`${rule.name} (${next})`);
-        next = addFrequency(next, rule.frequency, rule.interval_count);
-        if (rule.frequency === "monthly" && rule.day_of_month) {
-          next = clampDayOfMonth(next, rule.day_of_month);
-        }
+        next = advanceRecurring(next, rule);
         if (rule.end_date && next > rule.end_date) break;
         guard += 1;
       }
@@ -335,11 +386,10 @@ export async function postRecurringNow(id: number): Promise<ActionResult> {
       rule.id,
     );
 
-    let next = addFrequency(rule.next_run, rule.frequency, rule.interval_count);
-    if (rule.frequency === "monthly" && rule.day_of_month) {
-      next = clampDayOfMonth(next, rule.day_of_month);
-    }
-    db.prepare("UPDATE recurring_rules SET next_run = ? WHERE id = ?").run(next, rule.id);
+    db.prepare("UPDATE recurring_rules SET next_run = ? WHERE id = ?").run(
+      advanceRecurring(rule.next_run, rule),
+      rule.id,
+    );
     });
     revalidatePath("/", "layout");
     return { ok: true };
@@ -416,72 +466,6 @@ export async function releaseReserve(id: number): Promise<ActionResult> {
 }
 
 /**
- * La regla "Salario" que la app necesita para AUTO-registrar la nómina.
- *
- * El sueldo vive en los ajustes (`monthly_income` + `salary_day`) y la app lo
- * sintetiza en calendarios y proyecciones, pero NUNCA fue un movimiento real:
- * "Aplicar pendientes" solo registra `recurring_rules` y no existía ninguna de
- * ingreso. Esta función crea la regla desde los ajustes (idempotente: si ya
- * existe una regla de ingreso con pinta de salario, no hace nada).
- *
- * La deduplicación contra el sueldo virtual ya existe en `calendarRulesFor`,
- * así que la proyección sigue contando UN salario al mes: la regla nueva solo
- * aporta el movimiento real cuando llega el día.
- */
-function ensureSalaryRule(): void {
-  const settings = getSettings();
-  // monthly_income ya trae los auxilios: settings-view lo guarda como neto +
-  // auxilios cuando usas el bloque de sueldo. Sumarlos aquí los contaría dos veces.
-  const effective = Number(settings.monthly_income || 0);
-  const day1 = Number(settings.salary_day || 0);
-  if (effective <= 0 || !day1) return;
-
-  const existing = db
-    .prepare(
-      `SELECT id FROM recurring_rules
-       WHERE active = 1 AND type = 'income'
-         AND (name LIKE '%salario%' OR name LIKE '%sueldo%'
-              OR name LIKE '%nomina%' OR name LIKE '%nómina%'
-              OR category_id = (SELECT id FROM categories WHERE name = 'Salario' AND kind = 'income'))
-       LIMIT 1`,
-    )
-    .get() as { id: number } | undefined;
-  if (existing) return;
-
-  const account = db
-    .prepare(
-      `SELECT id FROM accounts
-       WHERE archived = 0 AND type IN ('cash','bank','savings')
-       ORDER BY CASE type WHEN 'cash' THEN 1 WHEN 'bank' THEN 2 ELSE 3 END, name
-       LIMIT 1`,
-    )
-    .get() as { id: number } | undefined;
-  if (!account) return;
-
-  const category = db
-    .prepare("SELECT id FROM categories WHERE name = 'Salario' AND kind = 'income'")
-    .get() as { id: number } | undefined;
-
-  const day2 = Number(settings.salary_day_2 || 0) || null;
-  const perPayment = Math.floor(effective / (day2 ? 2 : 1));
-  const today = todayISO();
-  const insert = db.prepare(
-    `INSERT INTO recurring_rules
-      (name, type, amount, account_id, category_id, frequency, interval_count,
-       day_of_month, start_date, next_run, active, auto_post)
-     VALUES (?, 'income', ?, ?, ?, 'monthly', 1, ?, ?, ?, 1, 1)`,
-  );
-  tx(() => {
-    const start1 = clampDayOfMonth(`${today.slice(0, 7)}-01`, day1);
-    insert.run("Salario", perPayment, account.id, category?.id ?? null, day1, start1, nextSalaryDate(today, day1, null));
-    if (day2) {
-      const start2 = clampDayOfMonth(`${today.slice(0, 7)}-01`, day2);
-      insert.run("Salario (2º pago)", perPayment, account.id, category?.id ?? null, day2, start2, nextSalaryDate(today, day2, null));
-    }
-  });
-}
-
-/**
  * Al abrir la app: asegura la regla del sueldo y registra todo lo vencido.
  * Lo que se registró vuelve como etiquetas para mostrarlo (no en silencio).
  */
@@ -489,7 +473,7 @@ export async function autoPostDue(): Promise<
   ActionResult<{ posted: number; labels: string[] }>
 > {
   try {
-    ensureSalaryRule();
+    tx(() => ensureSalaryRule(db));
   } catch (error) {
     // Crear la regla no puede impedir registrar lo ya pendiente.
     console.error(error);

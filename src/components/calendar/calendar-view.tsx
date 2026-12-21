@@ -96,14 +96,20 @@ export function CalendarView({
         <div className="rounded-2xl border border-border bg-card/90 p-4">
           <p className="text-[10px] uppercase tracking-wide text-muted-foreground">Próximo pago</p>
           <p className="mt-1 text-lg font-semibold">
-            {planning.nextSalaryDate ? formatDate(planning.nextSalaryDate) : "Sin configurar"}
+            {planning.nextSalaryDate
+              ? formatDate(planning.nextSalaryDate)
+              : planning.salaryPaused
+                ? "En pausa"
+                : "Sin configurar"}
           </p>
           <p className="mt-0.5 text-[11px] text-muted-foreground">
             {planning.nextSalaryDate
               ? planning.daysToSalary === 0
                 ? "Es hoy"
                 : `En ${planning.daysToSalary} día${planning.daysToSalary === 1 ? "" : "s"}`
-              : "Configura el día en Ajustes → Perfil"}
+              : planning.salaryPaused
+                ? "Reactiva tu sueldo en Movimientos → Recurrentes"
+                : "Configura el ingreso y el día en Ajustes → Perfil"}
           </p>
         </div>
         <div className="rounded-2xl border border-border bg-card/90 p-4">

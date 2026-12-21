@@ -29,6 +29,14 @@ export function paymentReachedCard(payment: SharePaymentLike): boolean {
   return payment.card_transaction_id !== null;
 }
 
+/** Si la deuda no vive en una tarjeta (`card_id` null), todo abono la baja. */
+function paymentLowersDebt(
+  share: { card_id?: number | null },
+  payment: SharePaymentLike,
+): boolean {
+  return share.card_id === null ? payment.batch_id === null : paymentReachedCard(payment);
+}
+
 /** Total (capital + intereses) que le toca a una parte. */
 export function shareTotal(share: SharePart, obligation: number): number {
   if (share.share_amount !== null && share.share_amount !== undefined) {
@@ -97,13 +105,43 @@ export function splitDebtBalance(input: {
   const others = shares.reduce((sum, share) => {
     const total = shareTotal(share, obligation > 0 ? obligation : principal);
     const reached = share.payments
-      .filter((payment) =>
-        share.card_id === null ? payment.batch_id === null : paymentReachedCard(payment),
-      )
+      .filter((payment) => paymentLowersDebt(share, payment))
       .reduce((acc, payment) => acc + payment.amount, 0);
     return sum + Math.max(0, shareCharged(total, principal, schedule, asOf) - reached);
   }, 0);
   return { own, others: Math.max(0, others - advanced) };
+}
+
+/**
+ * Lo que falta por pagar de una cuota: tu parte (`mine`) y la cuota completa
+ * que espera el banco (`all`). Descuenta tus pagos y la plata de otras personas
+ * que ya llegó a la tarjeta para esa cuota. Una deuda 100 % ajena da cero: de
+ * ahí no sale plata tuya.
+ */
+export function pendingForDueDate(
+  debt: {
+    schedule: { rows: Array<{ date: string; payment: number }> };
+    paidFractions: ReadonlyMap<string, number>;
+    shares: Array<SharePart & { card_id?: number | null; payments?: SharePaymentLike[] }>;
+  },
+  dueDate: string,
+): { mine: number; all: number } {
+  const row = debt.schedule.rows.find((item) => item.date === dueDate);
+  const fraction = debtUserFraction(debt);
+  if (!row || row.payment <= 0 || fraction <= 0) return { mine: 0, all: 0 };
+  const own = Math.round(row.payment * fraction);
+  const already = Math.round(row.payment * (debt.paidFractions.get(dueDate) ?? 0));
+  const arrived = debt.shares.reduce(
+    (sum, share) =>
+      sum +
+      (share.payments ?? [])
+        .filter((payment) => payment.due_date === dueDate && paymentLowersDebt(share, payment))
+        .reduce((acc, payment) => acc + payment.amount, 0),
+    0,
+  );
+  const mine = Math.max(0, own - already);
+  // Lo que otra persona pague de más no reduce tu parte.
+  return { mine, all: Math.max(mine, row.payment - already - arrived) };
 }
 
 export type OpenInstallment = { date: string; amount: number };

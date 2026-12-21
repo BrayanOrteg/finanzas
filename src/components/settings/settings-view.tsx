@@ -57,6 +57,7 @@ import { CategoryIcon } from "@/components/ui/category-icon";
 import { AccountDialog } from "@/components/settings/account-dialog";
 import { CategoryDialog } from "@/components/settings/category-dialog";
 import { RecurringSection } from "@/components/transactions/recurring-section";
+import { ADOPTION_NOTICE_KEY, parseIds } from "@/lib/salary-rules";
 
 const ACCOUNT_TYPE_LABEL: Record<AccountType, string> = {
   cash: "Efectivo",
@@ -795,7 +796,12 @@ export function SettingsView({
       </TabsContent>
 
       <TabsContent value="recurrentes">
-        <RecurringSection rules={recurring} accounts={accounts} categories={categories} />
+        <RecurringSection
+          rules={recurring}
+          accounts={accounts}
+          categories={categories}
+          pausedDuplicates={parseIds(settings[ADOPTION_NOTICE_KEY])}
+        />
       </TabsContent>
 
       <TabsContent value="datos">

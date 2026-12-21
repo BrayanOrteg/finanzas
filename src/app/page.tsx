@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { ArrowRight, ShoppingBag, TrendingDown, TrendingUp, Wallet } from "lucide-react";
 import { getDashboardData } from "@/lib/queries";
-import { buildProjection } from "@/lib/finance/projection";
+import { buildProjection, debtsForProjection } from "@/lib/finance/projection";
 import { primaYearAmount } from "@/lib/finance/benefits";
 import { computeSalary, estimateIncomeTax, TAX_RULES_2026 } from "@/lib/finance/tax";
 import { formatMoney } from "@/lib/finance/money";
@@ -90,23 +90,18 @@ export default async function DashboardPage({
   const taxMustDeclare = taxIncomeUvt > taxThresholdUvt;
   const taxNearLimit =
     !taxMustDeclare && taxIncomeUvt / Math.max(1, taxThresholdUvt) >= 0.85;
+  // Siempre desde hoy: los saldos son los actuales aunque mires un mes pasado.
   const projection = buildProjection({
-    startMonth: month,
+    startMonth: nowMonthKey(),
     months: 7,
     liquidBalance: data.liquid,
-    monthlyIncome: averageIncome,
+    monthlyIncomeByMonth: data.planning.monthlyIncomeByMonth ?? [averageIncome],
     monthlyExpenses: data.averages.expenses,
     familyNet: data.family.net,
     incomeGrowthPct: 0,
     expenseGrowthPct: 0,
     extraDebtPayment: 0,
-    debts: data.debt.items.map((debt) => ({
-      id: debt.id,
-      name: debt.name,
-      balance: debt.currentBalance,
-      rateEa: debt.annual_rate_ea,
-      payment: debt.payment,
-    })),
+    ...debtsForProjection(data.debt.overview.items, data.debt.overview.unmodeled),
   });
   const projectionEnd = projection[projection.length - 1];
   const savingsDelta = delta(data.summary.savings, data.summary.prevSavings);
@@ -336,6 +331,7 @@ export default async function DashboardPage({
           <UpcomingList
             events={data.upcomingEvents}
             nextSalaryDate={data.planning.nextSalaryDate}
+            salaryPaused={data.planning.salaryPaused}
             daysToSalary={data.planning.daysToSalary}
           />
         </div>

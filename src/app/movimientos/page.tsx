@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { ArrowLeftRight, ChevronLeft, ChevronRight, Plus } from "lucide-react";
-import { getAccounts, getCategories, getFamilyMemberRefs, getRecurringRules, getTransactions } from "@/lib/queries";
+import { getAccounts, getCategories, getFamilyMemberRefs, getRecurringRules, getSetting, getTransactions } from "@/lib/queries";
 import { nowMonthKey } from "@/lib/finance/dates";
+import { ADOPTION_NOTICE_KEY, parseIds } from "@/lib/salary-rules";
 import { formatMoney } from "@/lib/finance/money";
 import { PageHeader } from "@/components/ui/page-header";
 import { Card } from "@/components/ui/card";
@@ -180,7 +181,12 @@ export default async function MovementsPage({
             </>
           )}
 
-          <RecurringSection rules={recurring} accounts={accounts} categories={categories} />
+          <RecurringSection
+            rules={recurring}
+            accounts={accounts}
+            categories={categories}
+            pausedDuplicates={parseIds(getSetting(ADOPTION_NOTICE_KEY))}
+          />
         </>
       )}
     </div>

@@ -14,6 +14,7 @@ import type { Account, FamilyMember } from "@/lib/types";
 import type { DebtOverview, DebtOverviewItem } from "@/lib/queries";
 import { formatDate, humanMonthDiff, monthsBetween, nowMonthKey, todayISO } from "@/lib/finance/dates";
 import { debtUserFraction } from "@/lib/finance/calendar";
+import { pendingForDueDate } from "@/lib/finance/shares";
 import { formatMoney, formatPercent } from "@/lib/finance/money";
 import { cn } from "@/lib/utils";
 import { StatCard } from "@/components/ui/stat-card";
@@ -183,6 +184,8 @@ function UpcomingPayments({
         total: number;
         mine: number;
         pendingMine: number;
+        /** Lo que falta de la cuota completa (banco). */
+        pendingAll: number;
         paid: number;
         dest: string | null;
       }>
@@ -193,17 +196,17 @@ function UpcomingPayments({
       for (const row of debt.schedule.rows) {
         if (row.date < today || row.payment <= 0) continue;
         const paid = debt.paidFractions.get(row.date) ?? 0;
-        // Lo que aún te toca: tu fracción menos lo que ya pagaste de esa fila.
-        const pendingMine = Math.max(0, Math.round(row.payment * (fraction - paid)));
+        const pending = pendingForDueDate(debt, row.date);
         // Pagaste tu parte: la fila sale de tu lista aunque la persona deba la
         // suya (esa deuda se sigue viendo en su ficha, no como tu cuota).
-        if (pendingMine <= 0) continue;
+        if (pending.mine <= 0) continue;
         const list = map.get(row.date) ?? [];
         list.push({
           name: debt.name,
           total: row.payment,
           mine: Math.round(row.payment * fraction),
-          pendingMine,
+          pendingMine: pending.mine,
+          pendingAll: pending.all,
           paid,
           dest:
             debt.account_id !== null && (debt.account_balance_mode ?? "auto") !== "separate"
@@ -222,7 +225,7 @@ function UpcomingPayments({
       payable: rows.map((row) => ({
         name: row.name,
         mine: row.pendingMine,
-        total: row.total,
+        total: row.pendingAll,
         dest: row.dest,
       })),
     }));

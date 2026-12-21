@@ -1,6 +1,7 @@
 import { db, tx } from "./db";
 import { debtMetrics, getAccounts } from "./queries";
 import { addMonthsToKey, nowMonthKey, todayISO } from "./finance/dates";
+import { ADOPTION_NOTICE_KEY, SYNC_PAUSED_KEY } from "./salary-rules";
 import type { Debt } from "./types";
 
 function iso(month: string, day: number): string {
@@ -46,6 +47,8 @@ export function clearAllData() {
       salary_extra_annual: "0",
       tax_other_assets: "0",
       tax_deductions: "0",
+      [ADOPTION_NOTICE_KEY]: "",
+      [SYNC_PAUSED_KEY]: "",
     };
     const update = db.prepare("UPDATE settings SET value = ? WHERE key = ?");
     for (const [key, value] of Object.entries(resets)) {
@@ -255,22 +258,26 @@ export function loadDemoData() {
 
     const insertRule = db.prepare(
       `INSERT INTO recurring_rules
-        (name, type, amount, account_id, to_account_id, category_id, frequency, interval_count, day_of_month, start_date, next_run, active, auto_post)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`,
+        (name, type, amount, account_id, to_account_id, category_id, frequency, interval_count, day_of_month, start_date, next_run, active, auto_post, managed)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?)`,
     );
     const nextRun = (day: number) => {
       const candidate = iso(current, day);
       const today = todayISO();
       return candidate >= today ? candidate : iso(addMonthsToKey(current, 1), day);
     };
-    insertRule.run("Salario", "income", 650_000_000, bank, null, salario, "monthly", 1, 30, iso(current, 30), nextRun(30));
-    insertRule.run("Arriendo", "expense", 140_000_000, bank, null, vivienda, "monthly", 1, 5, iso(current, 5), nextRun(5));
-    insertRule.run("Internet", "expense", 12_000_000, bank, null, servicios, "monthly", 1, 11, iso(current, 11), nextRun(11));
-    insertRule.run("Netflix + Spotify", "expense", 8_990_000, visa, null, suscripciones, "monthly", 1, 12, iso(current, 12), nextRun(12));
-    insertRule.run("Cuota vehículo", "transfer", 62_000_000, bank, vehicleLoan, null, "monthly", 1, 15, iso(current, 15), nextRun(15));
+    // El monto y el día son los de los ajustes de abajo: así manda la app.
+    insertRule.run("Salario", "income", 773_500_000, bank, null, salario, "monthly", 1, 30, iso(current, 30), nextRun(30), "salary");
+    insertRule.run("Arriendo", "expense", 140_000_000, bank, null, vivienda, "monthly", 1, 5, iso(current, 5), nextRun(5), null);
+    insertRule.run("Internet", "expense", 12_000_000, bank, null, servicios, "monthly", 1, 11, iso(current, 11), nextRun(11), null);
+    insertRule.run("Netflix + Spotify", "expense", 8_990_000, visa, null, suscripciones, "monthly", 1, 12, iso(current, 12), nextRun(12), null);
+    insertRule.run("Cuota vehículo", "transfer", 62_000_000, bank, vehicleLoan, null, "monthly", 1, 15, iso(current, 15), nextRun(15), null);
 
     db.prepare("UPDATE settings SET value = ? WHERE key = 'profile_name'").run("Tú");
     db.prepare("UPDATE settings SET value = ? WHERE key = 'monthly_income'").run("773500000");
+    db.prepare("UPDATE settings SET value = '30' WHERE key = 'salary_day'").run();
+    db.prepare("UPDATE settings SET value = '' WHERE key = 'salary_day_2'").run();
+    db.prepare("UPDATE settings SET value = '2024-02-01' WHERE key = 'job_start_date'").run();
     db.prepare("UPDATE settings SET value = ? WHERE key = 'salary_gross'").run("850000000");
     db.prepare("UPDATE settings SET value = ? WHERE key = 'salary_extra_annual'").run("850000000");
     db.prepare("UPDATE settings SET value = ? WHERE key = 'dti_limit'").run("30");

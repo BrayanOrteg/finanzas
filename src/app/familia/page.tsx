@@ -1,4 +1,4 @@
-import { getAccounts, getFamilySummary, getTransactions } from "@/lib/queries";
+import { getAccounts, getFamilySummary, getMemberDeletionImpacts, getTransactions } from "@/lib/queries";
 import { PageHeader } from "@/components/ui/page-header";
 import { FamilyView } from "@/components/family/family-view";
 import { FamilyMemberDialog } from "@/components/family/family-member-dialog";
@@ -24,6 +24,7 @@ export default function FamilyPage() {
         transactions={items}
         accounts={accounts}
         shares={family.shares}
+        deletionImpacts={getMemberDeletionImpacts()}
       />
     </div>
   );

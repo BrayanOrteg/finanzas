@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useState, useTransition } from "react";
 import { HandCoins, Pencil, Trash2, Users } from "lucide-react";
 import { toast } from "sonner";
-import type { Account, DebtShare, FamilyEntry, FamilyMember, Transaction } from "@/lib/types";
+import type { Account, DebtShare, DeletionImpact, FamilyEntry, FamilyMember, Transaction } from "@/lib/types";
 import { deleteFamilyEntry, deleteFamilyMember } from "@/lib/actions/family";
 import { formatDate } from "@/lib/finance/dates";
 import { formatMoney } from "@/lib/finance/money";
@@ -28,18 +28,34 @@ import { FamilyPaymentDialog } from "@/components/family/family-payment-dialog";
 import { SharePayMode } from "@/components/debts/share-pay-mode";
 import { SharePaymentDialog } from "@/components/debts/share-payment-dialog";
 
+/** Qué movimientos se van con el borrado y cómo queda tu saldo. */
+function impactWarning(impact: DeletionImpact | undefined): string {
+  if (!impact || impact.count === 0) return "";
+  const moves =
+    impact.count === 1
+      ? "También se borrará 1 movimiento que creó la app"
+      : `También se borrarán ${impact.count} movimientos que creó la app`;
+  // Quitar un movimiento hace lo contrario de lo que hizo en la cuenta.
+  const change = -impact.total;
+  if (change === 0) return `\n\n${moves}. Tu saldo disponible no cambia.`;
+  return `\n\n${moves}. Tu saldo disponible ${change > 0 ? "sube" : "baja"} ${formatMoney(Math.abs(change))}.`;
+}
+
 export function FamilyView({
   members,
   entries,
   transactions,
   accounts,
   shares = [],
+  deletionImpacts,
 }: {
   members: FamilyMember[];
   entries: FamilyEntry[];
   transactions: Transaction[];
   accounts: Account[];
   shares?: DebtShare[];
+  /** Movimientos que se borran con cada familiar. */
+  deletionImpacts: Record<number, DeletionImpact>;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -51,7 +67,8 @@ export function FamilyView({
   const net = theyOweMe + sharedPending - iOweThem;
 
   function removeMember(member: FamilyMember) {
-    if (!window.confirm(`¿Eliminar a ${member.name} y todos sus registros?`)) return;
+    const warning = impactWarning(deletionImpacts[member.id]);
+    if (!window.confirm(`¿Eliminar a ${member.name} y todos sus registros?${warning}`)) return;
     setBusy(`member-${member.id}`);
     startTransition(async () => {
       const result = await deleteFamilyMember(member.id);
@@ -66,7 +83,11 @@ export function FamilyView({
   }
 
   function removeEntry(entry: FamilyEntry) {
-    if (!window.confirm("¿Eliminar este registro familiar?")) return;
+    const warning = impactWarning({
+      count: entry.linked_count ?? 0,
+      total: entry.linked_total ?? 0,
+    });
+    if (!window.confirm(`¿Eliminar este registro familiar?${warning}`)) return;
     setBusy(`entry-${entry.id}`);
     startTransition(async () => {
       const result = await deleteFamilyEntry(entry.id);

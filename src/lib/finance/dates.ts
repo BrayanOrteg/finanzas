@@ -109,6 +109,27 @@ export function clampDayOfMonth(iso: string, day: number | null): string {
   return format(new Date(date.getFullYear(), date.getMonth(), safeDay), "yyyy-MM-dd");
 }
 
+export type Recurrence = {
+  frequency: "weekly" | "biweekly" | "monthly" | "yearly";
+  interval_count: number;
+  day_of_month: number | null;
+};
+
+/** Siguiente ocurrencia de una regla. El día fijo se recorta en meses cortos. */
+export function advanceRecurring(iso: string, rule: Recurrence): string {
+  const next = addFrequency(iso, rule.frequency, Math.max(1, rule.interval_count || 1));
+  return rule.frequency === "monthly" ? clampDayOfMonth(next, rule.day_of_month) : next;
+}
+
+/** Primera ocurrencia desde `today` (hoy cuenta), sin perder la fase de la regla. */
+export function firstOccurrenceFrom(anchor: string, today: string, rule: Recurrence): string {
+  let next = anchor;
+  for (let guard = 0; next < today && guard < 3000; guard += 1) {
+    next = advanceRecurring(next, rule);
+  }
+  return next;
+}
+
 export function isoAddDays(iso: string, days: number): string {
   return format(addDays(parseISO(iso), days), "yyyy-MM-dd");
 }

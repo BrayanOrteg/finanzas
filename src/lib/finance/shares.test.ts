@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { buildSchedule } from "./amortization";
-import { openInstallments, splitDebtBalance, type SharePaymentLike } from "./shares";
+import { openInstallments, pendingForDueDate, splitDebtBalance, type SharePaymentLike } from "./shares";
 
 const schedule = buildSchedule({
   principal: 900_000,
@@ -87,4 +87,47 @@ test("quien paga la cuota completa debe justo el saldo del cronograma", () => {
     shares: [{ ...whole, payments }],
   });
   assert.equal(result.others, loan.rows[4].balance);
+});
+
+const dueDate = "2026-10-04";
+function pending(
+  shares: Array<{ share_pct: number; card_id: number | null; payments: SharePaymentLike[] }>,
+  paid: Array<[string, number]> = [],
+) {
+  return pendingForDueDate(
+    {
+      schedule,
+      paidFractions: new Map(paid),
+      shares: shares.map((share) => ({ ...share, share_amount: null })),
+    },
+    dueDate,
+  );
+}
+
+test("M-6: lo que otra persona ya pagó a la tarjeta no se vuelve a pagar", () => {
+  const share = (payments: SharePaymentLike[], card_id: number | null = 1) => [{ share_pct: 50, card_id, payments }];
+  const tied = { due_date: dueDate };
+  assert.deepEqual(pending(share([])), { mine: 150_000, all: 300_000 });
+  assert.deepEqual(pending(share([pay(150_000, tied)])), { mine: 150_000, all: 150_000 });
+  assert.deepEqual(pending(share([pay(150_000)])), { mine: 150_000, all: 300_000 }, "un abono libre no es de esta cuota");
+  assert.deepEqual(
+    pending(share([pay(150_000, { ...tied, method: "offset" })])),
+    { mine: 150_000, all: 300_000 },
+    "un cruce no llega a la tarjeta",
+  );
+  assert.deepEqual(
+    pending(share([pay(150_000, { ...tied, method: "offset" })], null)),
+    { mine: 150_000, all: 150_000 },
+    "sin tarjeta, todo abono baja la deuda",
+  );
+});
+
+test("M-6: tus pagos descuentan, y lo ajeno nunca sale de tu plata", () => {
+  assert.deepEqual(pending([{ share_pct: 50, card_id: 1, payments: [] }], [[dueDate, 0.5]]), { mine: 0, all: 150_000 });
+  assert.deepEqual(pending([{ share_pct: 100, card_id: 1, payments: [] }]), { mine: 0, all: 0 });
+  assert.deepEqual(
+    pending([{ share_pct: 50, card_id: 1, payments: [pay(200_000, { due_date: dueDate })] }]),
+    { mine: 150_000, all: 150_000 },
+    "lo que pague de más no reduce tu parte",
+  );
 });

@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { ensureSalaryRule } from "@/lib/salary-rules";
 
 const DB_PATH =
   process.env.FINANZAS_DB ?? path.join(process.cwd(), "data", "finanzas.db");
@@ -51,6 +52,31 @@ export function initDatabase(database: DatabaseSync): void {
   }
 }
 
+function hasColumn(database: DatabaseSync, table: string, column: string): boolean {
+  const columns = database.prepare(`PRAGMA table_info(${table})`).all() as unknown as Array<{
+    name: string;
+  }>;
+  return columns.some((item) => item.name === column);
+}
+
+/** Un dato raro en las reglas no puede impedir que la app arranque. */
+function adoptSalaryRules(database: DatabaseSync): void {
+  database.exec("SAVEPOINT salary_rules");
+  try {
+    const { adopted, paused } = ensureSalaryRule(database);
+    if (adopted.length > 0) {
+      console.log(
+        `Regla del sueldo: adoptadas [${adopted.join(", ")}], duplicadas en pausa [${paused.join(", ")}]`,
+      );
+    }
+  } catch (error) {
+    // Se reintenta sola al abrir la app (autoPostDue).
+    database.exec("ROLLBACK TO salary_rules");
+    console.error("No se pudo adoptar la regla del sueldo", error);
+  }
+  database.exec("RELEASE salary_rules");
+}
+
 /** Agrega columnas nuevas a bases de datos que ya existían. */
 function migrate(database: DatabaseSync) {
   const additions: Array<[table: string, column: string, definition: string]> = [
@@ -78,13 +104,22 @@ function migrate(database: DatabaseSync) {
   ];
 
   for (const [table, column, definition] of additions) {
-    const columns = database
-      .prepare(`PRAGMA table_info(${table})`)
-      .all() as unknown as Array<{ name: string }>;
-    if (!columns.some((item) => item.name === column)) {
+    if (!hasColumn(database, table, column)) {
       database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
     }
   }
+
+  // Antes la app reconocía el sueldo por el nombre; ahora la regla va marcada.
+  if (!hasColumn(database, "recurring_rules", "managed")) {
+    database.exec(
+      "ALTER TABLE recurring_rules ADD COLUMN managed TEXT CHECK (managed IN ('salary', 'salary_2'))",
+    );
+    adoptSalaryRules(database);
+  }
+  database.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_recurring_managed
+     ON recurring_rules (managed) WHERE managed IS NOT NULL`,
+  );
 
   // Los abonos viejos no decían cómo llegó la plata: se deduce de la cuenta.
   const paymentColumns = database

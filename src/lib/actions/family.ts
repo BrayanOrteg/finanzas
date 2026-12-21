@@ -47,14 +47,13 @@ export async function deleteFamilyMember(id: number): Promise<ActionResult> {
     // Los movimientos que creó la app para este familiar se van con él.
     db.prepare(
       `DELETE FROM transactions WHERE family_entry_id IN (
-        SELECT id FROM family_entries
-        WHERE member_id = ? AND transaction_id IS NOT NULL AND counted_in_account = 0
+        SELECT id FROM family_entries WHERE member_id = ?
       )`,
     ).run(id);
     db.prepare(
       `DELETE FROM transactions WHERE id IN (
         SELECT transaction_id FROM family_entries
-        WHERE member_id = ? AND transaction_id IS NOT NULL AND counted_in_account = 0
+        WHERE member_id = ? AND transaction_id IS NOT NULL
       )`,
     ).run(id);
     deleteShareMovements("s.member_id = ?", id);
@@ -168,6 +167,8 @@ export async function saveFamilyEntry(
         data.description.trim(),
         data.id,
       );
+      // El monto pudo bajar de lo ya abonado: recorta lo pagado y el estado.
+      setFamilyPaid(data.id, 0);
       revalidatePath("/", "layout");
       return { ok: true, data: data.id };
     }
@@ -258,20 +259,15 @@ export async function registerFamilyPayment(
 export async function deleteFamilyEntry(id: number): Promise<ActionResult> {
   try {
     const row = db
-      .prepare(
-        "SELECT transaction_id, counted_in_account FROM family_entries WHERE id = ?",
-      )
-      .get(id) as
-      | { transaction_id: number | null; counted_in_account: number }
-      | undefined;
+      .prepare("SELECT transaction_id FROM family_entries WHERE id = ?")
+      .get(id) as { transaction_id: number | null } | undefined;
     if (!row) return { ok: false, error: "Registro no encontrado" };
 
-    // Si la app creó el movimiento (el usuario no lo había registrado), se
-    // elimina con el registro. Si el usuario ya lo tenía, se conserva.
-    if (row.transaction_id && row.counted_in_account === 0) {
+    // Los dos los creó la app: el movimiento del préstamo y sus abonos. Sin el
+    // préstamo sobran, y dejar los abonos inflaría la cuenta.
+    db.prepare("DELETE FROM transactions WHERE family_entry_id = ?").run(id);
+    if (row.transaction_id) {
       db.prepare("DELETE FROM transactions WHERE id = ?").run(row.transaction_id);
-      // Sin el préstamo, sus abonos sobran: dejarlos inflaría la cuenta.
-      db.prepare("DELETE FROM transactions WHERE family_entry_id = ?").run(id);
     }
     db.prepare("DELETE FROM family_entries WHERE id = ?").run(id);
     revalidatePath("/", "layout");

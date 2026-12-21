@@ -4,8 +4,8 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db, lastId, tx } from "@/lib/db";
 import { removeDebt } from "@/lib/debt-row";
-import { debtUserFraction } from "@/lib/finance/calendar";
 import { todayISO } from "@/lib/finance/dates";
+import { pendingForDueDate } from "@/lib/finance/shares";
 import { getDebtOverview } from "@/lib/queries";
 import type { ActionResult } from "@/lib/types";
 
@@ -155,19 +155,8 @@ export async function payDebtDueDate(
   // getDebtOverview (no getDebtsWithMetrics): la fracción propia necesita las
   // `shares` de cada deuda, y solo el overview las trae.
   const due = getDebtOverview().items.flatMap((debt) => {
-    const row = debt.schedule.rows.find((item) => item.date === dueDate);
-    if (!row || row.payment <= 0) return [];
-    const fraction = debtUserFraction(debt);
-    // Una deuda 100 % ajena no entra ni en "todo el corte": de ahí no sale
-    // plata tuya. Para cubrirla, la otra persona te da su parte.
-    if (fraction <= 0) return [];
-    const mine = Math.round(row.payment * fraction);
-    // Lo que ya pagaste de esta fila (puede haber quedado a medias de un pago
-    // anterior de solo tu parte).
-    const already = Math.round(row.payment * (debt.paidFractions.get(dueDate) ?? 0));
-    const pendingMine = Math.max(0, mine - already);
-    const pendingAll = Math.max(0, row.payment - already);
-    const amount = mode === "all" ? pendingAll : pendingMine;
+    const pending = pendingForDueDate(debt, dueDate);
+    const amount = mode === "all" ? pending.all : pending.mine;
     if (amount <= 0) return [];
     const inside =
       debt.account_id !== null && (debt.account_balance_mode ?? "auto") !== "separate";

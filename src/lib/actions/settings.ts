@@ -2,7 +2,9 @@
 
 import { randomBytes } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { setSetting } from "@/lib/queries";
+import { db, tx } from "@/lib/db";
+import { getSettings, setSetting } from "@/lib/queries";
+import { syncSalaryRules } from "@/lib/salary-rules";
 import type { ActionResult } from "@/lib/types";
 
 const ALLOWED_KEYS = new Set([
@@ -39,10 +41,14 @@ export async function updateSettings(
   input: Record<string, string>,
 ): Promise<ActionResult> {
   try {
-    for (const [key, value] of Object.entries(input)) {
-      if (!ALLOWED_KEYS.has(key)) continue;
-      setSetting(key, String(value));
-    }
+    tx(() => {
+      const previous = getSettings();
+      for (const [key, value] of Object.entries(input)) {
+        if (!ALLOWED_KEYS.has(key)) continue;
+        setSetting(key, String(value));
+      }
+      syncSalaryRules(db, previous, getSettings());
+    });
     revalidatePath("/", "layout");
     return { ok: true };
   } catch (error) {

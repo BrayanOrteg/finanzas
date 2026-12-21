@@ -6,6 +6,7 @@ import type {
   Debt,
   DebtShare,
   DebtSharePayment,
+  DeletionImpact,
   FamilyEntry,
   FamilyMember,
   RecurringRule,
@@ -37,6 +38,7 @@ import {
   debtUserFraction,
   flowRange,
   nextSalaryDate,
+  recurringOccurrences,
   type CalendarEvent,
   type CashflowEvent,
 } from "@/lib/finance/calendar";
@@ -1433,6 +1435,42 @@ export function getFamilyMembers(): FamilyMember[] {
   });
 }
 
+const LIQUID_IDS_SQL =
+  "(SELECT id FROM accounts WHERE archived = 0 AND type IN ('cash','bank','savings'))";
+
+/** Lo que un movimiento `t` suma hoy a tus cuentas líquidas (mismo criterio que el saldo). */
+const LIQUID_EFFECT_SQL = `CASE
+  WHEN t.counted = 0 OR t.date > date('now', 'localtime') THEN 0
+  ELSE (CASE WHEN t.account_id NOT IN ${LIQUID_IDS_SQL} THEN 0
+             WHEN t.type = 'income' THEN t.amount ELSE -t.amount END)
+     + (CASE WHEN t.type = 'transfer' AND t.to_account_id IN ${LIQUID_IDS_SQL} THEN t.amount ELSE 0 END)
+  END`;
+
+/** Movimientos que creó la app para un préstamo `e`: el desembolso y sus abonos. */
+const ENTRY_LINKED_SQL = "(t.id = e.transaction_id OR t.family_entry_id = e.id)";
+
+/**
+ * Qué borra eliminar a cada familiar: los movimientos de sus préstamos y los de
+ * sus partes en deudas compartidas (ver `deleteFamilyMember`).
+ */
+export function getMemberDeletionImpacts(): Record<number, DeletionImpact> {
+  const rows = all<{ member_id: number; count: number; total: number }>(
+    `SELECT linked.member_id, COUNT(*) AS count, COALESCE(SUM(${LIQUID_EFFECT_SQL}), 0) AS total
+     FROM (
+       SELECT e.member_id, t.id FROM family_entries e JOIN transactions t ON ${ENTRY_LINKED_SQL}
+       UNION
+       SELECT s.member_id, p.transaction_id FROM debt_share_payments p JOIN debt_shares s ON s.id = p.share_id
+       UNION
+       SELECT s.member_id, p.card_transaction_id FROM debt_share_payments p JOIN debt_shares s ON s.id = p.share_id
+     ) linked
+     JOIN transactions t ON t.id = linked.id
+     GROUP BY linked.member_id`,
+  );
+  return Object.fromEntries(
+    rows.map((row) => [row.member_id, { count: row.count, total: row.total }]),
+  );
+}
+
 export function getFamilyEntries(memberId?: number): FamilyEntry[] {
   const where = memberId ? "WHERE e.member_id = ?" : "";
   return all<FamilyEntry>(
@@ -1440,7 +1478,10 @@ export function getFamilyEntries(memberId?: number): FamilyEntry[] {
             t.description AS transaction_description,
             t.date AS transaction_date,
             t.amount AS transaction_amount,
-            t.counted AS transaction_counted
+            t.counted AS transaction_counted,
+            (SELECT COUNT(*) FROM transactions t WHERE ${ENTRY_LINKED_SQL}) AS linked_count,
+            (SELECT COALESCE(SUM(${LIQUID_EFFECT_SQL}), 0)
+             FROM transactions t WHERE ${ENTRY_LINKED_SQL}) AS linked_total
      FROM family_entries e
      JOIN family_members m ON m.id = e.member_id
      LEFT JOIN accounts a ON a.id = e.account_id
@@ -1537,6 +1578,13 @@ export function getWishlistItems(status?: WishlistStatus): WishlistItem[] {
  * que acordarse de pasarla en las cinco. Aquí se deriva una vez y `eventsFor`
  * la usa en todas.
  */
+type SalaryMode =
+  /** Hay regla del sueldo: ella dice cuándo llega, y si está pausada. */
+  | "managed"
+  /** Ingreso configurado pero sin regla todavía (p. ej. sin cuentas). */
+  | "virtual"
+  | "none";
+
 function calendarSources(settings: Settings, debts: DebtWithMetrics[]) {
   const salaryDay = Number(settings.salary_day || 0) || null;
   const salaryDay2 = Number(settings.salary_day_2 || 0) || null;
@@ -1544,16 +1592,28 @@ function calendarSources(settings: Settings, debts: DebtWithMetrics[]) {
   // monthly_income es la red: cuando usas el bloque de sueldo, la app lo guarda
   // como neto + auxilios. No se suman aquí otra vez.
   const configuredIncome = Number(settings.monthly_income || 0);
-  const monthlyIncome = configuredIncome > 0 ? configuredIncome : averages.income;
+  const rules = getRecurringRules();
+  const recurring = rules.filter((rule) => rule.active);
+  // Una regla pausada sigue mandando: por eso se buscan en todas, no solo en
+  // las activas. Si no, pausar el sueldo haría volver el sueldo virtual.
+  const mode: SalaryMode = rules.some((rule) => rule.managed)
+    ? "managed"
+    : configuredIncome > 0 && salaryDay
+      ? "virtual"
+      : "none";
   return {
+    salary: {
+      mode,
+      active: mode === "virtual" || recurring.some((rule) => rule.managed),
+      /** Lo que genera el sueldo virtual por mes. */
+      virtualIncome: configuredIncome,
+    },
     salaryDay,
     salaryDay2,
-    monthlyIncome,
+    /** Ingreso de un mes cuando no hay regla gestionada que diga cuál es. */
+    monthlyIncome: configuredIncome > 0 ? configuredIncome : averages.income,
     monthlyExpenses: averages.expenses,
-    recurring: calendarRulesFor(
-      getRecurringRules().filter((rule) => rule.active),
-      salaryDay,
-    ),
+    recurring,
     debts,
     family: getFamilyEntries()
       .filter((entry) => entry.direction === "i_owe_them" && entry.status !== "settled")
@@ -1600,25 +1660,66 @@ function eventsFor(
     to: input.to,
     salaryDay: sources.salaryDay,
     salaryDay2: sources.salaryDay2,
-    monthlyIncome: sources.monthlyIncome,
+    monthlyIncome: sources.salary.virtualIncome,
+    virtualSalary: sources.salary.mode === "virtual",
     recurring: sources.recurring,
     debts: sources.debts,
     family: sources.family,
-    prima: primaEventsInRange(sources.benefits, input.from, input.to, sources.salaryDay),
+    prima: sources.salary.active
+      ? primaEventsInRange(sources.benefits, input.from, input.to, sources.salaryDay)
+      : [],
     ...(input.plan ? { wishlist: input.plan.wishlist, cards: input.plan.cards } : {}),
   });
 }
 
-function isSalaryRule(rule: RecurringRule): boolean {
-  if (rule.type !== "income") return false;
-  if (rule.category_name === "Salario") return true;
-  return /salario|sueldo|n[oó]mina/i.test(rule.name);
+/** Próximo sueldo desde una fecha (incluyéndola); null si está pausado o no hay. */
+function nextSalaryFrom(
+  sources: ReturnType<typeof calendarSources>,
+  from: string,
+): string | null {
+  if (sources.salary.mode === "none") return null;
+  if (sources.salary.mode === "virtual") {
+    return nextSalaryDate(from, sources.salaryDay, sources.salaryDay2);
+  }
+  const to = isoAddDays(from, 400);
+  const dates = sources.recurring
+    .filter((rule) => rule.managed)
+    .flatMap((rule) => recurringOccurrences(rule, from, to).slice(0, 1));
+  return dates.sort()[0] ?? null;
 }
 
-/** Evita contar dos veces el salario si también existe como recurrente. */
-function calendarRulesFor(rules: RecurringRule[], salaryDay: number | null): RecurringRule[] {
-  if (!salaryDay) return rules;
-  return rules.filter((rule) => !isSalaryRule(rule));
+/** El horizonte más largo que ofrece la página de proyección. */
+const INCOME_MONTHS = 24;
+
+/**
+ * Ingreso programado de cada mes, desde el mes en curso. Sale de los mismos
+ * eventos del calendario, así que una pausa o un cambio de sueldo se ve igual en
+ * los dos. El mes en curso suma lo que las reglas ya registraron. Sin regla del
+ * sueldo devuelve null: cada pantalla usa su promedio.
+ */
+function incomeByMonth(
+  sources: ReturnType<typeof calendarSources>,
+  today: string,
+): number[] | null {
+  if (sources.salary.mode !== "managed") return null;
+  const months = nextMonths(INCOME_MONTHS, today.slice(0, 7));
+  const from = monthRange(months[0]).start;
+  const posted = one<{ total: number }>(
+    `SELECT COALESCE(SUM(amount), 0) AS total FROM transactions
+     WHERE type = 'income' AND recurring_id IS NOT NULL AND counted = 1 AND date BETWEEN ? AND ?`,
+    [from, monthRange(months[0]).end],
+  );
+  const totals = new Map<string, number>([[months[0], Number(posted?.total ?? 0)]]);
+  const events = eventsFor(
+    { ...sources, debts: [], family: [] },
+    { from, to: monthRange(months[months.length - 1]).end },
+  );
+  for (const event of events) {
+    if (event.kind !== "salary" && event.kind !== "income") continue;
+    const month = event.date.slice(0, 7);
+    totals.set(month, (totals.get(month) ?? 0) + event.amount);
+  }
+  return months.map((month) => totals.get(month) ?? 0);
 }
 
 export type PlanningContext = {
@@ -1630,7 +1731,11 @@ export type PlanningContext = {
   totalDebt: number;
   maxDebtRate: number;
   emergencyMonths: number;
+  /** Ingreso programado de cada mes desde el actual; null sin regla del sueldo. */
+  monthlyIncomeByMonth: number[] | null;
   nextSalaryDate: string | null;
+  /** La regla del sueldo existe pero está en pausa: no hay próximo pago. */
+  salaryPaused: boolean;
   nextSalaryAfterToday: string | null;
   daysToSalary: number | null;
   pendingUntilSalary: number;
@@ -1652,15 +1757,17 @@ export function getPlanningContext(): PlanningContext {
   const liquid = getLiquidBalance();
   const debt = getDebtSummary();
   const sources = calendarSources(settings, debt.items);
-  const { monthlyIncome, monthlyExpenses, salaryDay, salaryDay2 } = sources;
+  const { monthlyExpenses, salaryDay, salaryDay2 } = sources;
+  const monthlyIncomeByMonth = incomeByMonth(sources, today);
+  const monthlyIncome = monthlyIncomeByMonth?.[0] ?? sources.monthlyIncome;
   // Solo tu parte de las cuotas: las asignadas a otras personas no salen de tu bolsillo.
   const debtPayments = debt.totalPaymentMine;
   const maxDebtRate = debt.items.reduce(
     (max, item) => Math.max(max, item.annual_rate_ea),
     0,
   );
-  const nextSalary = nextSalaryDate(today, salaryDay, salaryDay2);
-  const nextSalaryAfter = nextSalaryDate(isoAddDays(today, 1), salaryDay, salaryDay2);
+  const nextSalary = nextSalaryFrom(sources, today);
+  const nextSalaryAfter = nextSalaryFrom(sources, isoAddDays(today, 1));
 
   const from = isoAddDays(today, 1);
   const to = nextSalaryAfter ?? isoAddDays(today, 45);
@@ -1697,7 +1804,9 @@ export function getPlanningContext(): PlanningContext {
     totalDebt: debt.overview.myTotal,
     maxDebtRate,
     emergencyMonths: Number(settings.emergency_months || 3),
+    monthlyIncomeByMonth,
     nextSalaryDate: nextSalary,
+    salaryPaused: sources.salary.mode === "managed" && !sources.salary.active,
     nextSalaryAfterToday: nextSalaryAfter,
     daysToSalary: nextSalary ? daysUntil(nextSalary) : null,
     pendingUntilSalary,
@@ -1728,7 +1837,7 @@ export function getCalendarData(month: string) {
     to: flow.to,
     startBalance: planning.liquid,
     events: flowEvents,
-    nextSalaryDate: nextSalaryDate(flow.from, planning.salaryDay, planning.salaryDay2),
+    nextSalaryDate: nextSalaryFrom(sources, flow.from),
   });
 
   return {

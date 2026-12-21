@@ -20,11 +20,11 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 
-/** Una fila del corte: lo tuyo, y lo que es de otras personas en esa cuota. */
+/** Una fila del corte: lo que falta de tu parte y de la cuota completa. */
 export type PayableRow = {
   name: string;
   mine: number;
-  /** Cuota completa de esa deuda en esa fecha (banco). */
+  /** Lo que falta de la cuota completa en el banco, ya sin lo que se pagó. */
   total: number;
   dest: string | null;
 };

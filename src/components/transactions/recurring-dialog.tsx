@@ -75,6 +75,8 @@ export function RecurringDialog({
   const [endDate, setEndDate] = useState(initial?.end_date ?? "");
   const [autoPost, setAutoPost] = useState(Boolean(initial?.auto_post ?? 1));
   const [reserve, setReserve] = useState(Boolean(initial?.reserve));
+  // El sueldo toma de Ajustes el monto, el día y la frecuencia.
+  const managed = Boolean(initial?.managed);
   const [pending, startTransition] = useTransition();
   const router = useRouter();
   const accountsSignature = accounts.map((account) => account.id).join(",");
@@ -179,18 +181,24 @@ export function RecurringDialog({
         </DialogHeader>
 
         <div className="flex flex-col gap-4">
-          <Segmented
-            value={type}
-            onChange={(next) => {
-              setType(next);
-              setCategoryId("");
-            }}
-            options={[
-              { value: "expense", label: "Gasto", tone: "negative" },
-              { value: "income", label: "Ingreso", tone: "positive" },
-              { value: "transfer", label: "Transferencia", tone: "info" },
-            ]}
-          />
+          {managed ? (
+            <p className="rounded-xl border border-border bg-background/40 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
+              Es la regla de tu sueldo. El monto y el día se cambian en Ajustes → Perfil.
+            </p>
+          ) : (
+            <Segmented
+              value={type}
+              onChange={(next) => {
+                setType(next);
+                setCategoryId("");
+              }}
+              options={[
+                { value: "expense", label: "Gasto", tone: "negative" },
+                { value: "income", label: "Ingreso", tone: "positive" },
+                { value: "transfer", label: "Transferencia", tone: "info" },
+              ]}
+            />
+          )}
 
           <div className="grid grid-cols-2 gap-3">
             <Field label="Nombre">
@@ -207,6 +215,7 @@ export function RecurringDialog({
                 onChange={(event) => setAmount(event.target.value)}
                 inputMode="decimal"
                 placeholder="0"
+                disabled={managed}
               />
             </Field>
           </div>
@@ -264,6 +273,7 @@ export function RecurringDialog({
             <Field label="Frecuencia">
               <Select
                 value={frequency}
+                disabled={managed}
                 onChange={(event) =>
                   setFrequency(event.target.value as "weekly" | "biweekly" | "monthly" | "yearly")
                 }
@@ -282,6 +292,7 @@ export function RecurringDialog({
                 max={12}
                 value={intervalCount}
                 onChange={(event) => setIntervalCount(digitsOnly(event.target.value))}
+                disabled={managed}
                 placeholder="1"
               />
             </Field>
@@ -293,6 +304,7 @@ export function RecurringDialog({
                 type="date"
                 value={startDate}
                 onChange={(event) => setStartDate(event.target.value)}
+                disabled={managed}
               />
             </Field>
             {frequency === "monthly" ? (
@@ -311,6 +323,7 @@ export function RecurringDialog({
                   max={31}
                   value={dayOfMonth}
                   onChange={(event) => setDayOfMonth(digitsOnly(event.target.value))}
+                  disabled={managed}
                   placeholder={String(dayFromStart)}
                 />
               </Field>

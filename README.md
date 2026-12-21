@@ -50,10 +50,10 @@ Al abrir la app (carga completa de página, una vez por día y pestaña) se regi
 **nómina, arriendo, servicios, cuotas recurrentes**. Sale un aviso con lo que se registró, no en
 silencio; si algo no pasó, lo borras o marcás "ya pagué este mes" en Movimientos.
 
-Para eso la app crea sola la regla recurrente de tu sueldo desde **Ajustes → Perfil** (ingreso
-neto mensual y día de nómina). Es idempotente: si ya tenés una regla de ingreso con pinta de
-salario, no crea otra. El sueldo sigue proyectándose en calendario y plan de compras aunque no
-haya movimiento real; la regla nueva solo aporta el movimiento cuando llega el día.
+Para eso la app mantiene la regla recurrente de tu sueldo desde **Ajustes → Perfil** (ingreso neto
+mensual y día de nómina): si ya tenés una, usa esa; si no, la crea. El monto y el día se cambian en
+Ajustes. Si la pausás, el sueldo deja de registrarse y de contarse en calendario, plan y proyección
+hasta que la reactives.
 
 ### Desde el celular (misma WiFi)
 

@@ -63,6 +63,9 @@ CREATE TABLE IF NOT EXISTS recurring_rules (
   auto_post INTEGER NOT NULL DEFAULT 1,
   -- 1 = la plata se aparta y solo se descuenta cuando dices que la usaste.
   reserve INTEGER NOT NULL DEFAULT 0,
+  -- Regla del sueldo que gestiona la app: el monto y el día salen de Ajustes.
+  -- Su índice único se crea en migrate(): aquí fallaría en bases viejas.
+  managed TEXT CHECK (managed IN ('salary', 'salary_2')),
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

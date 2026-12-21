@@ -7,13 +7,14 @@ import { toast } from "sonner";
 import type { Account, Category, RecurringRule } from "@/lib/types";
 import {
   deleteRecurringRule,
+  dismissSalaryAdoptionNotice,
   postDueRecurring,
   postRecurringNow,
   releaseReserve,
   setRecurringActive,
   setRecurringSkipped,
 } from "@/lib/actions/recurring";
-import { addFrequency, clampDayOfMonth, formatDate, nowMonthKey, todayISO } from "@/lib/finance/dates";
+import { advanceRecurring, formatDate, nowMonthKey, todayISO } from "@/lib/finance/dates";
 import { formatMoney } from "@/lib/finance/money";
 import { reserveIsOpen } from "@/lib/finance/reserves";
 import { Button } from "@/components/ui/button";
@@ -28,14 +29,6 @@ const FREQUENCY_LABEL: Record<string, string> = {
   yearly: "Anual",
 };
 
-function advanceRun(rule: RecurringRule, date: string): string {
-  let next = addFrequency(date, rule.frequency, rule.interval_count);
-  if (rule.frequency === "monthly" && rule.day_of_month) {
-    next = clampDayOfMonth(next, rule.day_of_month);
-  }
-  return next;
-}
-
 /**
  * Próxima fecha visible y cuántas ocurrencias quedaron vencidas sin registrar.
  * Las ocurrencias del mes marcado como pagado se saltan.
@@ -49,7 +42,7 @@ function recurringScheduleInfo(rule: RecurringRule, today: string) {
       Boolean(rule.skipped_month) && cursor.slice(0, 7) === rule.skipped_month;
     if (cursor >= today && !skipped) break;
     if (cursor < today && !skipped) overdue += 1;
-    cursor = advanceRun(rule, cursor);
+    cursor = advanceRecurring(cursor, rule);
     guard += 1;
   }
   return { next: cursor, overdue };
@@ -59,11 +52,15 @@ export function RecurringSection({
   rules,
   accounts,
   categories,
+  pausedDuplicates,
 }: {
   rules: RecurringRule[];
   accounts: Account[];
   categories: Category[];
+  /** Reglas que la app pausó porque duplicaban el sueldo. */
+  pausedDuplicates: number[];
 }) {
+  const duplicated = rules.filter((rule) => pausedDuplicates.includes(rule.id));
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [busy, setBusy] = useState<number | null>(null);
@@ -125,6 +122,29 @@ export function RecurringSection({
           <RecurringDialog accounts={accounts} categories={categories} />
         </div>
       </div>
+
+      {duplicated.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-warning/30 bg-warning/5 px-4 py-3 text-xs">
+          <p className="min-w-0 flex-1 text-muted-foreground">
+            La app pausó {duplicated.length === 1 ? "esta regla" : "estas reglas"} porque{" "}
+            {duplicated.length === 1 ? "duplicaba" : "duplicaban"} tu sueldo:{" "}
+            <span className="font-medium text-foreground">
+              {duplicated
+                .map((rule) => `${rule.name} (${formatMoney(rule.amount)})`)
+                .join(", ")}
+            </span>
+            . Si alguna sí era otro ingreso, actívala de nuevo.
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={pending}
+            onClick={() => run(dismissSalaryAdoptionNotice, "Aviso cerrado")}
+          >
+            Entendido
+          </Button>
+        </div>
+      ) : null}
 
       {rules.length === 0 ? (
         <div className="p-6 text-center text-xs text-muted-foreground">
@@ -285,18 +305,21 @@ export function RecurringSection({
                     <Play className="h-3.5 w-3.5" />
                   )}
                 </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-7 w-7 text-muted-foreground hover:text-negative"
-                  aria-label="Eliminar"
-                  onClick={() => {
-                    if (!window.confirm(`¿Eliminar el recurrente "${rule.name}"?`)) return;
-                    run(() => deleteRecurringRule(rule.id), "Recurrente eliminado", rule.id);
-                  }}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
+                {/* La del sueldo volvería a crearse sola: se pausa. */}
+                {rule.managed ? null : (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7 text-muted-foreground hover:text-negative"
+                    aria-label="Eliminar"
+                    onClick={() => {
+                      if (!window.confirm(`¿Eliminar el recurrente "${rule.name}"?`)) return;
+                      run(() => deleteRecurringRule(rule.id), "Recurrente eliminado", rule.id);
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                )}
               </div>
             </div>
             );

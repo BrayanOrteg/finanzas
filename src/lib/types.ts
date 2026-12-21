@@ -194,7 +194,14 @@ export type FamilyEntry = {
   transaction_date?: string | null;
   transaction_amount?: number | null;
   transaction_counted?: number | null;
+  /** Movimientos que se borran con este registro. */
+  linked_count?: number;
+  /** Lo que esos movimientos suman hoy a tus cuentas líquidas (con signo). */
+  linked_total?: number;
 };
+
+/** Qué se lleva por delante borrar un familiar o un registro. */
+export type DeletionImpact = { count: number; total: number };
 
 export type RecurringRule = {
   id: number;
@@ -216,6 +223,8 @@ export type RecurringRule = {
   auto_post: number;
   /** 1 = se aparta y solo se descuenta cuando se usa (ver finance/reserves). */
   reserve: number;
+  /** Regla del sueldo: la app la sincroniza con Ajustes (ver salary-rules). */
+  managed: "salary" | "salary_2" | null;
   created_at: string;
   account_name?: string;
   category_name?: string;

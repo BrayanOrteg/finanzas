@@ -486,7 +486,9 @@ export function DebtDialog({
         debtId = saved.data ?? null;
       }
 
-      if (debtId && shares.length > 0) {
+      // Una deuda que ya existía se guarda aunque quede sin partes: así se quita
+      // a la última persona.
+      if (debtId && (shares.length > 0 || initial?.id)) {
         const sharesResult = await setDebtShares(debtId, shares);
         if (!sharesResult.ok) {
           toast.error(sharesResult.error);

@@ -19,7 +19,7 @@ const transporte = {
 
 function eventsOf(rule: typeof transporte, from: string, to: string, today: string) {
   return buildCalendarEvents({
-    from, to, today, salaryDay: null, salaryDay2: null, monthlyIncome: 0, recurring: [rule], debts: [],
+    from, to, today, salaryDay: null, salaryDay2: null, monthlyIncome: 0, virtualSalary: false, recurring: [rule], debts: [],
   });
 }
 

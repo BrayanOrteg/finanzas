@@ -617,13 +617,21 @@ export function PlanView({
         />
         <MoneyStat
           label="Próximo pago"
-          value={context.nextSalaryDate ? formatDate(context.nextSalaryDate) : "Sin configurar"}
+          value={
+            context.nextSalaryDate
+              ? formatDate(context.nextSalaryDate)
+              : context.salaryPaused
+                ? "En pausa"
+                : "Sin configurar"
+          }
           hint={
             context.nextSalaryDate
               ? context.daysToSalary === 0
                 ? "Es hoy"
                 : `En ${context.daysToSalary} día${context.daysToSalary === 1 ? "" : "s"}`
-              : "Configura el día de nómina en Ajustes"
+              : context.salaryPaused
+                ? "Reactiva tu sueldo en Recurrentes"
+                : "Configura el ingreso y el día de nómina en Ajustes"
           }
         />
       </div>

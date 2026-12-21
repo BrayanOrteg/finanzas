@@ -73,6 +73,8 @@ export type RecurringLike = {
   skipped_month?: string | null;
   /** 1 = se aparta en vez de descontarse (ver finance/reserves). */
   reserve?: number;
+  /** Regla del sueldo que gestiona la app. */
+  managed?: "salary" | "salary_2" | null;
 };
 
 export type DebtLike = {
@@ -322,6 +324,11 @@ export function buildCalendarEvents(input: {
   salaryDay: number | null;
   salaryDay2: number | null;
   monthlyIncome: number;
+  /**
+   * Generar el sueldo desde los ajustes. Solo mientras no exista la regla
+   * gestionada: con ella, el sueldo ya viene en `recurring`.
+   */
+  virtualSalary: boolean;
   recurring: RecurringLike[];
   debts: DebtLike[];
   /** Pagos de prima de servicios dentro del rango (ver finance/benefits). */
@@ -333,7 +340,7 @@ export function buildCalendarEvents(input: {
   const events: CalendarEvent[] = [];
   const days = salaryDays(input.salaryDay, input.salaryDay2);
 
-  if (input.monthlyIncome > 0 && days.length > 0) {
+  if (input.virtualSalary && input.monthlyIncome > 0 && days.length > 0) {
     const perPayment = Math.floor(input.monthlyIncome / days.length);
     for (const date of salaryDatesInRange(input.from, input.to, input.salaryDay, input.salaryDay2)) {
       events.push({
@@ -385,11 +392,15 @@ export function buildCalendarEvents(input: {
       events.push({
         id: `rule-${rule.id}-${date}`,
         date,
-        kind: rule.type === "transfer" ? "transfer" : rule.type,
+        kind: rule.managed ? "salary" : rule.type,
         label: rule.name,
         amount: sign * rule.amount,
         informational: rule.type === "transfer",
-        meta: rule.type === "transfer" ? "Transferencia" : undefined,
+        meta: rule.managed
+          ? "Pago de nómina"
+          : rule.type === "transfer"
+            ? "Transferencia"
+            : undefined,
       });
     }
   }
