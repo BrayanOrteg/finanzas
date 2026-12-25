@@ -70,7 +70,13 @@ export type RecurringLike = {
   start_date: string;
   end_date: string | null;
   next_run: string;
-  skipped_month?: string | null;
+  /** Ocurrencia marcada con "Ya pagué": no se cuenta. */
+  skipped_on?: string | null;
+  /** Pausa por fechas (ver `isPausedOn`). */
+  paused_from?: string | null;
+  paused_until?: string | null;
+  /** 0 = en pausa sin fecha de fin. */
+  active?: number;
   /** 1 = se aparta en vez de descontarse (ver finance/reserves). */
   reserve?: number;
   /** Regla del sueldo que gestiona la app. */
@@ -185,6 +191,39 @@ export function nextSalaryDate(
  * Ocurrencias de un recurrente dentro de un rango, partiendo de su próximo
  * vencimiento (next_run) para no repetir movimientos ya registrados.
  */
+type RuleState = Pick<RecurringLike, "active" | "paused_from" | "paused_until">;
+
+/**
+ * ¿La regla está en pausa ese día? Sí si está inactiva, o si el día cae en su
+ * rango de pausa (sin fecha de fin, el rango sigue abierto). Es la única forma
+ * de leerlo: calendario, registro automático y la lista usan esta.
+ */
+export function isPausedOn(rule: RuleState, date: string): boolean {
+  if (rule.active === 0) return true;
+  if (!rule.paused_from || date < rule.paused_from) return false;
+  return !rule.paused_until || date <= rule.paused_until;
+}
+
+export type RuleStatus = "active" | "paused" | "paused_range" | "ended";
+
+/** Estado de una regla hoy, para mostrarlo. */
+export function ruleStatus(
+  rule: RuleState & Pick<RecurringLike, "next_run" | "end_date">,
+  today: string,
+): RuleStatus {
+  if (rule.end_date && rule.next_run > rule.end_date) return "ended";
+  if (rule.active === 0) return "paused";
+  return isPausedOn(rule, today) ? "paused_range" : "active";
+}
+
+/** Una ocurrencia que no se cuenta: la marcada como pagada o una en pausa. */
+export function isSkippedOn(
+  rule: RuleState & Pick<RecurringLike, "skipped_on">,
+  date: string,
+): boolean {
+  return date === rule.skipped_on || isPausedOn(rule, date);
+}
+
 export function recurringOccurrences(
   rule: RecurringLike,
   fromISO: string,
@@ -208,7 +247,7 @@ export function recurringOccurrences(
         date >= rule.next_run &&
         date >= rule.start_date &&
         (!rule.end_date || date <= rule.end_date) &&
-        date.slice(0, 7) !== rule.skipped_month
+        !isSkippedOn(rule, date)
       ) {
         out.push(date);
       }
@@ -228,7 +267,7 @@ export function recurringOccurrences(
     if (
       cursor >= rule.start_date &&
       (!rule.end_date || cursor <= rule.end_date) &&
-      cursor.slice(0, 7) !== rule.skipped_month
+      !isSkippedOn(rule, cursor)
     ) {
       out.push(cursor);
     }

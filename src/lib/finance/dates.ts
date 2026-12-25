@@ -130,6 +130,27 @@ export function firstOccurrenceFrom(anchor: string, today: string, rule: Recurre
   return next;
 }
 
+/**
+ * Primera ocurrencia de una regla que empieza en `startDate`. En una mensual con
+ * día fijo es ese día del mes de inicio, o del siguiente si ya había pasado.
+ */
+export function firstAnchor(startDate: string, rule: Recurrence): string {
+  if (rule.frequency !== "monthly" || !rule.day_of_month) return startDate;
+  const candidate = clampDayOfMonth(`${startDate.slice(0, 7)}-01`, rule.day_of_month);
+  return candidate >= startDate
+    ? candidate
+    : clampDayOfMonth(`${addMonthsToKey(startDate.slice(0, 7), 1)}-01`, rule.day_of_month);
+}
+
+/** Ocurrencias desde `anchor` anteriores a `today` (hoy no cuenta). */
+export function countOccurrences(anchor: string, today: string, rule: Recurrence): number {
+  let count = 0;
+  for (let next = anchor; next < today && count < 3000; next = advanceRecurring(next, rule)) {
+    count += 1;
+  }
+  return count;
+}
+
 export function isoAddDays(iso: string, days: number): string {
   return format(addDays(parseISO(iso), days), "yyyy-MM-dd");
 }

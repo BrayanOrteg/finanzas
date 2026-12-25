@@ -117,3 +117,35 @@ test("volver a arrancar no repite la adopción", () => {
   initDatabase(database);
   assert.deepEqual(database.prepare("SELECT * FROM recurring_rules").all(), before);
 });
+
+test("“Ya pagué” por mes pasa a ser la fecha del próximo pago, si era de ese mes", () => {
+  const database = new DatabaseSync(":memory:");
+  database.exec("PRAGMA foreign_keys = ON");
+  initDatabase(database);
+  database.exec(`
+    ALTER TABLE recurring_rules DROP COLUMN paused_from;
+    ALTER TABLE recurring_rules DROP COLUMN paused_until;
+    ALTER TABLE recurring_rules RENAME COLUMN skipped_on TO skipped_month;
+    INSERT INTO accounts (id, name, type) VALUES (1, 'Banco', 'bank');
+  `);
+  const insert = database.prepare(
+    `INSERT INTO recurring_rules (name, type, amount, account_id, frequency, start_date, next_run, skipped_month)
+     VALUES (?, 'expense', 100, 1, 'monthly', '2026-11-01', ?, ?)`,
+  );
+  insert.run("Mismo mes", "2026-12-28", "2026-12");
+  insert.run("Otro mes", "2027-01-05", "2026-12");
+  insert.run("Sin marca", "2026-12-28", null);
+  initDatabase(database);
+  const read = () =>
+    database.prepare("SELECT name, skipped_on, paused_from FROM recurring_rules ORDER BY id").all()
+      .map((row) => ({ ...row }));
+  assert.deepEqual(read(), [
+    { name: "Mismo mes", skipped_on: "2026-12-28", paused_from: null },
+    { name: "Otro mes", skipped_on: null, paused_from: null },
+    { name: "Sin marca", skipped_on: null, paused_from: null },
+  ]);
+  initDatabase(database);
+  const columns = database.prepare("PRAGMA table_info(recurring_rules)").all().map((c) => c.name);
+  assert.equal(columns.includes("skipped_month"), false);
+  assert.equal(read()[0].skipped_on, "2026-12-28");
+});

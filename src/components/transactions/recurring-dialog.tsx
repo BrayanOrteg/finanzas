@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import type { Account, Category, RecurringRule, TransactionType } from "@/lib/types";
 import { saveRecurringRule } from "@/lib/actions/recurring";
 import { centsToInput, formatMoney, parseAmountToCents } from "@/lib/finance/money";
-import { todayISO } from "@/lib/finance/dates";
+import { countOccurrences, firstAnchor, todayISO } from "@/lib/finance/dates";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -75,6 +75,9 @@ export function RecurringDialog({
   const [endDate, setEndDate] = useState(initial?.end_date ?? "");
   const [autoPost, setAutoPost] = useState(Boolean(initial?.auto_post ?? 1));
   const [reserve, setReserve] = useState(Boolean(initial?.reserve));
+  const [pausedFrom, setPausedFrom] = useState(initial?.paused_from ?? "");
+  const [pausedUntil, setPausedUntil] = useState(initial?.paused_until ?? "");
+  const [backfill, setBackfill] = useState(false);
   // El sueldo toma de Ajustes el monto, el día y la frecuencia.
   const managed = Boolean(initial?.managed);
   const [pending, startTransition] = useTransition();
@@ -100,6 +103,9 @@ export function RecurringDialog({
     setEndDate(initial?.end_date ?? "");
     setAutoPost(Boolean(initial?.auto_post ?? 1));
     setReserve(Boolean(initial?.reserve));
+    setPausedFrom(initial?.paused_from ?? "");
+    setPausedUntil(initial?.paused_until ?? "");
+    setBackfill(false);
   }, [open, initial, accountsSignature]);
 
   const parsedAmount = parseAmountToCents(amount);
@@ -108,6 +114,19 @@ export function RecurringDialog({
   const dayValue = dayOfMonth ? Number(dayOfMonth) : null;
   const dayFromStart = Number(startDate.slice(8, 10) || 1);
   const effectiveDay = dayValue ?? dayFromStart;
+  const isReserve = type === "expense" && reserve;
+  // Al crear con inicio pasado: cuántos pagos quedaron antes de hoy.
+  const pastCount =
+    initial || isReserve || !/^\d{4}-\d{2}-\d{2}$/.test(startDate) || startDate >= todayISO()
+      ? 0
+      : (() => {
+          const recurrence = {
+            frequency,
+            interval_count: Number.isInteger(intervalValue) && intervalValue > 0 ? intervalValue : 1,
+            day_of_month: frequency === "monthly" ? dayValue : null,
+          };
+          return countOccurrences(firstAnchor(startDate, recurrence), todayISO(), recurrence);
+        })();
 
   function submit() {
     if (!name.trim()) {
@@ -134,6 +153,10 @@ export function RecurringDialog({
       toast.error("El día del mes debe estar entre 1 y 31");
       return;
     }
+    if (pausedFrom && pausedUntil && pausedFrom > pausedUntil) {
+      toast.error("La pausa termina antes de empezar");
+      return;
+    }
 
     startTransition(async () => {
       const result = await saveRecurringRule({
@@ -150,7 +173,10 @@ export function RecurringDialog({
         startDate,
         endDate: endDate || null,
         autoPost,
-        reserve: type === "expense" && reserve,
+        reserve: isReserve,
+        backfill: pastCount > 0 && backfill,
+        pausedFrom: isReserve ? null : pausedFrom || null,
+        pausedUntil: isReserve ? null : pausedUntil || null,
       });
       if (!result.ok) {
         toast.error(result.error);
@@ -356,7 +382,7 @@ export function RecurringDialog({
               </span>
             </label>
           ) : null}
-          {type === "expense" && reserve ? null : (
+          {isReserve ? null : (
             <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
               <input
                 type="checkbox"
@@ -366,6 +392,41 @@ export function RecurringDialog({
               />
               Registrar automáticamente cuando llegue la fecha
             </label>
+          )}
+          {pastCount > 0 ? (
+            <label className="flex cursor-pointer items-start gap-2 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={backfill}
+                onChange={(event) => setBackfill(event.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 accent-[var(--primary)]"
+              />
+              <span>
+                Registrar también {pastCount === 1 ? "el movimiento anterior" : `los ${pastCount} movimientos anteriores`} a hoy
+                <span className="mt-0.5 block text-[10px] leading-relaxed">
+                  Sin marcar, empieza desde hoy y no registra fechas pasadas.
+                </span>
+              </span>
+            </label>
+          ) : null}
+
+          {isReserve ? null : (
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Pausar desde (opcional)">
+                <Input
+                  type="date"
+                  value={pausedFrom}
+                  onChange={(event) => setPausedFrom(event.target.value)}
+                />
+              </Field>
+              <Field label="Hasta" hint="Vacío = hasta que la reactives">
+                <Input
+                  type="date"
+                  value={pausedUntil}
+                  onChange={(event) => setPausedUntil(event.target.value)}
+                />
+              </Field>
+            </div>
           )}
 
           <DialogFooter className="mt-1">

@@ -43,6 +43,8 @@ import {
 import { clearData, loadDemo } from "@/lib/actions/data";
 import { regenerateApiToken, updateSettings } from "@/lib/actions/settings";
 import { centsToInput, formatMoney, formatPercent, parseAmountToCents } from "@/lib/finance/money";
+import { todayISO } from "@/lib/finance/dates";
+import { ruleStatus } from "@/lib/finance/calendar";
 import {
   computeSalary,
   solidarityRatePct,
@@ -526,7 +528,7 @@ export function SettingsView({
             <div className="flex items-center justify-between rounded-xl border border-border bg-background/40 p-3">
               <span className="text-muted-foreground">Recurrentes activos</span>
               <span className="font-medium">
-                {recurring.filter((rule) => rule.active).length}
+                {recurring.filter((rule) => ruleStatus(rule, todayISO()) === "active").length}
               </span>
             </div>
             <div className="rounded-xl border border-border bg-background/40 p-3 sm:col-span-2">

@@ -22,3 +22,13 @@ test("B-14: un año de dos dígitos usa una ventana de siglo", async () => {
   assert.equal(parseFlexibleDate("01/02/26"), "2026-02-01");
   assert.equal(parseFlexibleDate("2026-02-30"), null);
 });
+
+test("B-17: el primer pago de una mensual cae en su día; inicio pasado cuenta los de antes", async () => {
+  const { countOccurrences, firstAnchor } = await import("./dates");
+  assert.equal(firstAnchor("2026-12-10", monthly(30)), "2026-12-30");
+  assert.equal(firstAnchor("2026-12-31", monthly(30)), "2027-01-30");
+  assert.equal(firstAnchor("2026-12-10", monthly(null)), "2026-12-10");
+  const anchor = firstAnchor("2026-09-20", monthly(20));
+  assert.equal(countOccurrences(anchor, "2026-12-20", monthly(20)), 3, "hoy no cuenta");
+  assert.equal(countOccurrences("2026-12-21", "2026-12-20", monthly(20)), 0);
+});

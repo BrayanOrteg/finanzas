@@ -26,9 +26,21 @@ una base de datos SQLite en `data/finanzas.db`, sin nube, sin cuentas y sin tele
   pago** (o de compra): suma tu sueldo, los pagos recurrentes y las cuotas de deuda hasta
   esa fecha y resta la cuota de esta compra.
 - **Movimientos**: registro manual, importación CSV (con mapeo de columnas, vista previa y
-  deduplicación; un año de dos dígitos se lee 19xx desde el 70 y 20xx antes: "31/12/99" es 1999), filtros, edición, borrado y movimientos recurrentes. Cada recurrente se
-  puede marcar como **pagado este mes** para que no se cuente en el calendario, la proyección
-  ni en "aplicar pendientes".
+  deduplicación; un año de dos dígitos se lee 19xx desde el 70 y 20xx antes: "31/12/99" es 1999), filtros, edición, borrado y movimientos recurrentes.
+  - **"Ya pagué"** marca el **próximo pago** de un recurrente (si es de este mes o ya pasó) como
+    hecho por fuera: esa fecha no se cuenta en el calendario ni en la proyección y no se
+    registra. Las demás fechas siguen igual: en uno semanal solo se salta esa semana, no el
+    mes. "Deshacer" la vuelve a contar. Si cambias la fecha o la frecuencia, la marca se quita.
+  - **"Registrar ahora"** registra el próximo pago. No funciona si el recurrente está en
+    pausa, si ese pago cae en la pausa, si ya terminó o si ese pago está marcado como pagado.
+    Si era el último antes de la fecha de fin, el recurrente termina.
+  - **Inicio en el pasado**: al crear un recurrente con fecha de inicio anterior a hoy, empieza
+    desde hoy (si hoy toca, se registra hoy). Para registrar también los pagos anteriores,
+    marca "Registrar también los N movimientos anteriores a hoy".
+  - En una **mensual con día fijo**, el primer pago cae en ese día: inicio el 10 con día 30 →
+    primer pago el 30 de ese mes.
+  - Un recurrente con "Registrar automáticamente" apagado no se registra solo, pero las fechas
+    marcadas o en pausa sí se pasan, para que "Registrar ahora" tome la siguiente.
   Un gasto recurrente también puede ser un **apartado** ("Solo apartar la plata, no
   descontarla"): desde su fecha se resta de lo disponible, del calendario y del plan, pero el
   saldo de la cuenta no cambia. "Lo usé" registra el gasto por lo que de verdad salió (lo que
@@ -194,6 +206,15 @@ La app trabaja con fechas reales, no solo con promedios:
 - **Pausar un recurrente**: desde ese momento deja de contarse en calendario, plan, "libre este
   mes" y proyección, todos a la vez. Con el sueldo en pausa tampoco se proyecta la prima. Al
   reactivarlo sigue en la próxima fecha: lo que venció durante la pausa no se registra.
+  - **Pausa por fechas**: en el recurrente, "Pausar desde / hasta" lo pausa solo entre esas dos
+    fechas (ambas incluidas): esos pagos no se cuentan ni se registran, y después sigue solo.
+    Sin fecha de fin, la pausa sigue hasta que lo reactives. Hay una sola pausa por recurrente:
+    guardar otra la reemplaza. No aplica a los apartados.
+  - Para pausar desde hoy sin fecha de fin se usa el botón de pausa, no las fechas.
+  - Reactivar termina la pausa que esté corriendo y conserva una que todavía no empieza. Un
+    apartado conserva su fecha.
+  - La regla del sueldo también se puede pausar por fechas; en esos días tampoco llega la
+    prima.
 - **Fechas de las cuotas**: en una **tarjeta**, la primera cuota sale del ciclo real
   (compra → corte → pago): una compra del 31 de octubre con corte el 14 y pago el 4 se paga el
   **4 de diciembre**. El diálogo muestra el ciclo calculado. En deudas que no son tarjeta usas

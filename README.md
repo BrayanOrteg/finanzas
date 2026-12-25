@@ -48,7 +48,7 @@ pnpm start
 
 Al abrir la app (carga completa de página, una vez por día y pestaña) se registra todo lo vencido:
 **nómina, arriendo, servicios, cuotas recurrentes**. Sale un aviso con lo que se registró, no en
-silencio; si algo no pasó, lo borras o marcás "ya pagué este mes" en Movimientos. Si el
+silencio; si algo no pasó, lo borras o marcás "Ya pagué" en Movimientos (marca ese pago, no el mes entero). Si el
 registro falla, la app lo avisa y lo reintenta al recargar.
 
 Para eso la app mantiene la regla recurrente de tu sueldo desde **Ajustes → Perfil** (ingreso neto
@@ -126,7 +126,7 @@ Secuencia que se puede verificar sola:
 | --- | --- |
 | **Resumen** | Tu mes: ingresos, gastos, flujo, dinero libre hasta el próximo pago de nómina, panorama de deudas, próximos pagos |
 | **Calendario** | Mes en rejilla con nómina, recurrentes, cuotas, recordatorios de tarjeta y compras planeadas; flujo día por día con el saldo proyectado. Cada día es clicable |
-| **Movimientos** | Registro manual, importación CSV con mapeo de columnas y vista previa, movimientos recurrentes (con "ya pagué este mes") y apartados: plata reservada que solo se descuenta cuando la usas |
+| **Movimientos** | Registro manual, importación CSV con mapeo de columnas y vista previa, movimientos recurrentes (con "Ya pagué", pausa por fechas e inicio en el pasado) y apartados: plata reservada que solo se descuenta cuando la usas |
 | **Plan de compras** | Simula una compra en efectivo o con tarjeta antes de hacerla: cupo, ciclo de corte→pago, colchón de emergencia y saldo proyectado a la fecha de pago |
 | **Presupuestos** | Límites por categoría, copiado del mes anterior, avisos de exceso |
 | **Deudas** | Amortización francesa con tasa efectiva anual, cuota, intereses restantes, fecha de liberación, partes asignadas a otras personas con *Me pagó* y pago automático, historial de pagos |

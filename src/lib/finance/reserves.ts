@@ -6,7 +6,7 @@
  * apartado vigente; si ya pasó, está abierto. Mientras siga abierto no se
  * aparta otro, aunque pasen varios meses: por eso nunca se acumulan.
  */
-import { addFrequency, clampDayOfMonth, isoAddDays } from "@/lib/finance/dates";
+import { advanceRecurring, isoAddDays } from "@/lib/finance/dates";
 
 export type ReserveRule = {
   next_run: string;
@@ -28,10 +28,7 @@ export function reserveIsOpen(rule: Pick<ReserveRule, "next_run">, today: string
 export function nextReserveDate(rule: ReserveRule, closedOn: string): string {
   let next = rule.next_run;
   for (let guard = 0; guard < 3000; guard += 1) {
-    next = addFrequency(next, rule.frequency, Math.max(1, rule.interval_count || 1));
-    if (rule.frequency === "monthly" && rule.day_of_month) {
-      next = clampDayOfMonth(next, rule.day_of_month);
-    }
+    next = advanceRecurring(next, rule);
     if (next > closedOn) break;
   }
   return next;

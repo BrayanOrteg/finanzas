@@ -217,8 +217,11 @@ export type RecurringRule = {
   start_date: string;
   end_date: string | null;
   next_run: string;
-  /** 'YYYY-MM' marcado como pagado (no se cuenta ese mes). */
-  skipped_month: string | null;
+  /** Ocurrencia marcada con "Ya pagué" (no se cuenta ni se registra). */
+  skipped_on: string | null;
+  /** Pausa por fechas; sin `paused_until`, sigue hasta reactivarla. */
+  paused_from: string | null;
+  paused_until: string | null;
   active: number;
   auto_post: number;
   /** 1 = se aparta y solo se descuenta cuando se usa (ver finance/reserves). */

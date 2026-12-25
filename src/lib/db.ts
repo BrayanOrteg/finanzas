@@ -83,7 +83,9 @@ function adoptSalaryRules(database: DatabaseSync): void {
 function migrate(database: DatabaseSync) {
   const additions: Array<[table: string, column: string, definition: string]> = [
     ["accounts", "unmodeled_other", "INTEGER NOT NULL DEFAULT 0"],
-    ["recurring_rules", "skipped_month", "TEXT"],
+    ["recurring_rules", "skipped_on", "TEXT"],
+    ["recurring_rules", "paused_from", "TEXT"],
+    ["recurring_rules", "paused_until", "TEXT"],
     ["recurring_rules", "reserve", "INTEGER NOT NULL DEFAULT 0"],
     ["debts", "payment_day", "INTEGER"],
     ["debts", "first_payment_date", "TEXT"],
@@ -104,6 +106,16 @@ function migrate(database: DatabaseSync) {
     ["debt_share_payments", "due_date", "TEXT"],
     ["debt_share_payments", "card_transaction_id", "INTEGER REFERENCES transactions(id) ON DELETE SET NULL"],
   ];
+
+  // "Ya pagué" marcaba un mes; ahora marca una fecha. Solo se conserva si era
+  // la próxima ocurrencia: en las semanales ese mes saltaba varias, y ahora no.
+  if (hasColumn(database, "recurring_rules", "skipped_month")) {
+    database.exec(`
+      ALTER TABLE recurring_rules RENAME COLUMN skipped_month TO skipped_on;
+      UPDATE recurring_rules
+        SET skipped_on = CASE WHEN substr(next_run, 1, 7) = skipped_on THEN next_run END;
+    `);
+  }
 
   for (const [table, column, definition] of additions) {
     if (!hasColumn(database, table, column)) {

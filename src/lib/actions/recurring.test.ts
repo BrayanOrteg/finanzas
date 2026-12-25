@@ -8,9 +8,15 @@ import { mockNextCache } from "@/test/next-cache";
 mockNextCache();
 const { db } = await import("@/lib/db");
 const { updateSettings } = await import("@/lib/actions/settings");
-const { autoPostDue, deleteRecurringRule, saveRecurringRule, setRecurringActive } = await import(
-  "@/lib/actions/recurring"
-);
+const {
+  autoPostDue,
+  deleteRecurringRule,
+  postDueRecurring,
+  postRecurringNow,
+  saveRecurringRule,
+  setRecurringActive,
+  setRecurringSkipped,
+} = await import("@/lib/actions/recurring");
 
 type RuleRow = {
   id: number;
@@ -211,4 +217,185 @@ test("B-5: si una parte falla, las demás corren y se avisa el error", async () 
     console.error = log;
     db.exec("DROP TRIGGER falla");
   }
+});
+
+/* ------------------------------ Fase 4 ------------------------------ */
+
+type FullRule = RuleRow & {
+  skipped_on: string | null;
+  paused_from: string | null;
+  paused_until: string | null;
+};
+const ruleById = (id: number) =>
+  db.prepare("SELECT * FROM recurring_rules WHERE id = ?").get(id) as unknown as FullRule;
+const dates = () => posted().map((row) => row.date);
+
+test("B-4: no se registra ahora si está pausada, en pausa, terminada o pagada", async () => {
+  const account_id = makeAccount();
+  const cases: Array<Record<string, string | number>> = [
+    { active: 0 },
+    { paused_from: "2026-12-01", paused_until: "2027-01-31" },
+    { end_date: "2026-12-10" },
+    { skipped_on: "2026-12-28" },
+  ];
+  for (const extra of cases) {
+    const id = makeRule({ account_id, next_run: "2026-12-28", auto_post: 0, ...extra });
+    const result = await postRecurringNow(id);
+    assert.equal(result.ok, false, JSON.stringify(extra));
+  }
+  assert.equal(posted().length, 0);
+});
+
+test("B-4: registrar el último pago antes del fin termina la regla", async () => {
+  const id = makeRule({
+    account_id: makeAccount(), next_run: "2026-12-28", day_of_month: 28, end_date: "2027-01-15", auto_post: 0,
+  });
+  assert.equal((await postRecurringNow(id)).ok, true);
+  assert.deepEqual(dates(), ["2026-12-28"]);
+  assert.equal(ruleById(id).active, 0);
+});
+
+test("B-2: en una semanal, “Ya pagué” salta solo esa fecha", async () => {
+  const id = makeRule({
+    account_id: makeAccount(), frequency: "weekly", start_date: "2026-12-03", next_run: "2026-12-24",
+  });
+  assert.equal((await setRecurringSkipped(id, true)).ok, true);
+  assert.equal(ruleById(id).skipped_on, "2026-12-24");
+  assert.equal((await setRecurringSkipped(id, true)).ok, false, "un segundo “Ya pagué” da error");
+
+  setToday("2027-01-07");
+  await autoPostDue();
+  assert.deepEqual(dates(), ["2026-12-31", "2027-01-07"]);
+  assert.equal(ruleById(id).skipped_on, null, "la marca se limpia al pasarla");
+});
+
+test("B-2: deshacer “Ya pagué” vuelve a contar esa fecha", async () => {
+  const id = makeRule({
+    account_id: makeAccount(), frequency: "weekly", start_date: "2026-12-03", next_run: "2026-12-24",
+  });
+  await setRecurringSkipped(id, true);
+  await setRecurringSkipped(id, false);
+  setToday("2026-12-31");
+  await autoPostDue();
+  assert.deepEqual(dates(), ["2026-12-24", "2026-12-31"]);
+});
+
+test("B-2: “Ya pagué” no aplica a un pago de otro mes ni a un apartado", async () => {
+  const account_id = makeAccount();
+  const later = makeRule({ account_id, next_run: "2027-01-05" });
+  const reserve = makeRule({ account_id, next_run: "2026-12-05", reserve: 1, auto_post: 0 });
+  assert.equal((await setRecurringSkipped(later, true)).ok, false);
+  assert.equal((await setRecurringSkipped(reserve, true)).ok, false);
+});
+
+test("B-2: sin registro automático, la fecha pagada se pasa y no traba la regla", async () => {
+  const id = makeRule({
+    account_id: makeAccount(), next_run: "2026-12-20", day_of_month: 20, auto_post: 0,
+  });
+  await setRecurringSkipped(id, true);
+  setToday("2027-01-05");
+  await postDueRecurring();
+  assert.equal(posted().length, 0);
+  assert.equal(ruleById(id).next_run, "2027-01-20");
+  assert.equal((await postRecurringNow(id)).ok, true);
+  assert.deepEqual(dates(), ["2027-01-20"]);
+});
+
+test("pausa por fechas: solo se registra lo de fuera del rango, y el rango se limpia", async () => {
+  const id = makeRule({
+    account_id: makeAccount(), next_run: "2027-03-30", day_of_month: 30,
+    paused_from: "2027-03-01", paused_until: "2027-05-31",
+  });
+  setToday("2027-06-30");
+  await autoPostDue();
+  assert.deepEqual(dates(), ["2027-06-30"]);
+  const rule = ruleById(id);
+  assert.equal(rule.paused_from, null);
+  assert.equal(rule.paused_until, null);
+  assert.equal(rule.next_run, "2027-07-30");
+});
+
+test("pausa por fechas: se valida al guardar", async () => {
+  const accountId = makeAccount();
+  const base = { name: "Gym", type: "expense" as const, amount: 10_000_000, accountId,
+    frequency: "monthly" as const, startDate: "2026-12-20" };
+  const backwards = await saveRecurringRule({ ...base, pausedFrom: "2027-03-01", pausedUntil: "2027-02-01" });
+  assert.equal(backwards.ok, false);
+  const reserve = await saveRecurringRule({ ...base, reserve: true, pausedFrom: "2027-03-01" });
+  assert.equal(reserve.ok, false);
+  const openFromToday = await saveRecurringRule({ ...base, pausedFrom: "2026-12-20" });
+  assert.equal(openFromToday.ok, false);
+  const ok = await saveRecurringRule({ ...base, pausedFrom: "2027-03-01", pausedUntil: "2027-05-31" });
+  assert.equal(ok.ok, true);
+  const saved = ruleById(ok.ok ? ok.data! : 0);
+  assert.deepEqual([saved.paused_from, saved.paused_until], ["2027-03-01", "2027-05-31"]);
+});
+
+test("reactivar: lo vencido en la pausa no se registra", async () => {
+  const id = makeRule({
+    account_id: makeAccount(), next_run: "2026-09-30", day_of_month: 30, active: 0,
+  });
+  await setRecurringActive(id, true);
+  await autoPostDue();
+  assert.equal(posted().length, 0);
+  assert.equal(ruleById(id).next_run, "2026-12-30");
+});
+
+test("reactivar conserva una pausa programada y termina la que está corriendo", async () => {
+  const account_id = makeAccount();
+  const future = makeRule({
+    account_id, next_run: "2026-12-30", day_of_month: 30, active: 0,
+    paused_from: "2027-02-01", paused_until: "2027-03-31",
+  });
+  const running = makeRule({
+    account_id, next_run: "2026-11-30", day_of_month: 30, paused_from: "2026-11-01",
+  });
+  await setRecurringActive(future, true);
+  await setRecurringActive(running, true);
+  assert.deepEqual([ruleById(future).paused_from, ruleById(future).paused_until], ["2027-02-01", "2027-03-31"]);
+  assert.deepEqual([ruleById(running).paused_from, ruleById(running).next_run], [null, "2026-12-30"]);
+});
+
+test("B-17: con inicio pasado, sin atrasados registra solo desde hoy", async () => {
+  const result = await saveRecurringRule({
+    name: "Arriendo", type: "expense", amount: 100_000_000, accountId: makeAccount(),
+    frequency: "monthly", dayOfMonth: 20, startDate: "2026-09-20",
+  });
+  assert.equal(result.ok, true);
+  await autoPostDue();
+  assert.deepEqual(dates(), ["2026-12-20"]);
+  assert.equal(ruleById(result.ok ? result.data! : 0).next_run, "2027-01-20");
+});
+
+test("B-17: con atrasados registra los anteriores y el de hoy", async () => {
+  await saveRecurringRule({
+    name: "Arriendo", type: "expense", amount: 100_000_000, accountId: makeAccount(),
+    frequency: "monthly", dayOfMonth: 20, startDate: "2026-09-20", backfill: true,
+  });
+  await autoPostDue();
+  assert.deepEqual(dates(), ["2026-09-20", "2026-10-20", "2026-11-20", "2026-12-20"]);
+});
+
+test("B-17: el primer pago respeta el día aunque el inicio sea otro", async () => {
+  const result = await saveRecurringRule({
+    name: "Internet", type: "expense", amount: 10_000_000, accountId: makeAccount(),
+    frequency: "monthly", dayOfMonth: 30, startDate: "2026-12-10",
+  });
+  assert.equal(ruleById(result.ok ? result.data! : 0).next_run, "2026-12-30");
+});
+
+test("editar el día no pierde el pago pendiente ni revive meses pasados", async () => {
+  const accountId = makeAccount();
+  const id = makeRule({
+    account_id: accountId, start_date: "2026-11-27", next_run: "2026-12-27", day_of_month: 27,
+  });
+  const edit = (day: number) =>
+    saveRecurringRule({
+      id, name: "Gym", type: "expense", amount: 10_000_000, accountId,
+      frequency: "monthly", dayOfMonth: day, startDate: `2026-11-${day}`,
+    });
+  await edit(15);
+  assert.equal(ruleById(id).next_run, "2026-12-15");
+  await edit(28);
+  assert.equal(ruleById(id).next_run, "2026-12-28");
 });

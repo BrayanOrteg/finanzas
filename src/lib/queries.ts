@@ -39,6 +39,8 @@ import {
   debtUserFraction,
   flowRange,
   nextSalaryDate,
+  isPausedOn,
+  isSkippedOn,
   recurringOccurrences,
   type CalendarEvent,
   type CashflowEvent,
@@ -1594,6 +1596,7 @@ export function getRecurringRules(): RecurringRule[] {
 
 export function getUpcomingRecurring(month: string): RecurringRule[] {
   const { start, end } = monthRange(month);
+  // El estado (pausa, "Ya pagué") se lee con la misma función que el calendario.
   return all<RecurringRule>(
     `SELECT r.*, a.name AS account_name, c.name AS category_name,
             COALESCE(c.color, '#8f8a7a') AS category_color
@@ -1601,10 +1604,9 @@ export function getUpcomingRecurring(month: string): RecurringRule[] {
      LEFT JOIN accounts a ON a.id = r.account_id
      LEFT JOIN categories c ON c.id = r.category_id
      WHERE r.active = 1 AND r.reserve = 0 AND r.next_run BETWEEN ? AND ?
-       AND (r.skipped_month IS NULL OR substr(r.next_run, 1, 7) != r.skipped_month)
      ORDER BY r.next_run`,
     [start, end],
-  );
+  ).filter((rule) => !isSkippedOn(rule, rule.next_run));
 }
 
 /* ------------------------------------------------------------------ */
@@ -1716,6 +1718,7 @@ function eventsFor(
     plan?: { wishlist: WishlistItem[]; cards: ReturnType<typeof cardLikes> };
   },
 ): CalendarEvent[] {
+  const salaryRule = sources.recurring.find((rule) => rule.managed === "salary");
   return buildCalendarEvents({
     from: input.from,
     to: input.to,
@@ -1726,6 +1729,7 @@ function eventsFor(
     recurring: sources.recurring,
     debts: sources.debts,
     family: sources.family,
+    // La prima sigue al sueldo: no llega en los días en que está en pausa.
     prima: sources.salary.active
       ? primaEventsInRange(
           sources.benefits,
@@ -1733,7 +1737,7 @@ function eventsFor(
           input.to,
           sources.salaryDay,
           sources.primaReceipts,
-        )
+        ).filter((event) => !salaryRule || !isPausedOn(salaryRule, event.date))
       : [],
     ...(input.plan ? { wishlist: input.plan.wishlist, cards: input.plan.cards } : {}),
   });

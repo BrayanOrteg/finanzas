@@ -14,7 +14,8 @@ import {
   setRecurringActive,
   setRecurringSkipped,
 } from "@/lib/actions/recurring";
-import { advanceRecurring, formatDate, nowMonthKey, todayISO } from "@/lib/finance/dates";
+import { advanceRecurring, formatDate, monthRange, nowMonthKey, todayISO } from "@/lib/finance/dates";
+import { isSkippedOn, ruleStatus, type RuleStatus } from "@/lib/finance/calendar";
 import { formatMoney } from "@/lib/finance/money";
 import { reserveIsOpen } from "@/lib/finance/reserves";
 import { Button } from "@/components/ui/button";
@@ -29,17 +30,39 @@ const FREQUENCY_LABEL: Record<string, string> = {
   yearly: "Anual",
 };
 
+const STATUS_BADGE: Record<RuleStatus, { label: string; tone: "positive" | "muted" | "info" }> = {
+  active: { label: "Activo", tone: "positive" },
+  paused: { label: "Pausado", tone: "muted" },
+  paused_range: { label: "En pausa", tone: "muted" },
+  ended: { label: "Terminado", tone: "muted" },
+};
+
+const short = (iso: string) => formatDate(iso, "d MMM yyyy");
+
+/** Texto de la pausa por fechas, o null si no tiene. */
+function pauseRangeLabel(rule: RecurringRule, today: string): string | null {
+  if (!rule.paused_from) return null;
+  if (rule.paused_from > today) {
+    return rule.paused_until
+      ? `Pausa programada del ${short(rule.paused_from)} al ${short(rule.paused_until)}`
+      : `Pausa programada desde ${short(rule.paused_from)}`;
+  }
+  return rule.paused_until
+    ? `Pausada del ${short(rule.paused_from)} al ${short(rule.paused_until)}`
+    : `Pausada desde ${short(rule.paused_from)}`;
+}
+
 /**
  * Próxima fecha visible y cuántas ocurrencias quedaron vencidas sin registrar.
- * Las ocurrencias del mes marcado como pagado se saltan.
+ * Se saltan la fecha marcada como pagada y las que caen en la pausa.
  */
 function recurringScheduleInfo(rule: RecurringRule, today: string) {
   let cursor = rule.next_run;
   let overdue = 0;
   let guard = 0;
   while (guard < 600) {
-    const skipped =
-      Boolean(rule.skipped_month) && cursor.slice(0, 7) === rule.skipped_month;
+    if (rule.end_date && cursor > rule.end_date) break;
+    const skipped = isSkippedOn(rule, cursor);
     if (cursor >= today && !skipped) break;
     if (cursor < today && !skipped) overdue += 1;
     cursor = advanceRecurring(cursor, rule);
@@ -64,7 +87,8 @@ export function RecurringSection({
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [busy, setBusy] = useState<number | null>(null);
-  const currentMonth = nowMonthKey();
+  const today = todayISO();
+  const monthEnd = monthRange(nowMonthKey()).end;
 
   function run(action: () => Promise<{ ok: boolean; error?: string }>, success: string, id?: number) {
     setBusy(id ?? null);
@@ -153,10 +177,16 @@ export function RecurringSection({
       ) : (
         <div className="divide-y divide-border/60">
           {rules.map((rule) => {
-            const paidThisMonth = !rule.reserve && rule.skipped_month === currentMonth;
+            const status = ruleStatus(rule, today);
+            const paidOn = rule.reserve ? null : rule.skipped_on;
+            // "Ya pagué" marca el próximo pago, si es de este mes (o ya pasó).
+            const canMarkPaid =
+              !rule.reserve && !paidOn && status !== "ended" && rule.next_run <= monthEnd;
             const reserveOpen =
-              Boolean(rule.reserve && rule.active) && reserveIsOpen(rule, todayISO());
-            const schedule = recurringScheduleInfo(rule, todayISO());
+              Boolean(rule.reserve && rule.active) && reserveIsOpen(rule, today);
+            const schedule = recurringScheduleInfo(rule, today);
+            const rangeLabel = rule.reserve ? null : pauseRangeLabel(rule, today);
+            const stopped = status === "paused" || status === "paused_range";
             return (
             <div
               key={rule.id}
@@ -166,21 +196,19 @@ export function RecurringSection({
                 <div className="flex min-w-0 flex-col gap-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="truncate text-xs font-medium">{rule.name}</p>
-                  <Badge tone={rule.active ? "positive" : "muted"}>
-                    {rule.active ? "Activo" : "Pausado"}
-                  </Badge>
+                  <Badge tone={STATUS_BADGE[status].tone}>{STATUS_BADGE[status].label}</Badge>
                   {rule.reserve ? (
                     reserveOpen ? (
                       <Badge tone="info" title="Sigue en tu cuenta, pero no cuenta como disponible">
                         Apartado
                       </Badge>
                     ) : null
-                  ) : paidThisMonth ? (
-                    <Badge tone="info">
+                  ) : paidOn ? (
+                    <Badge tone="info" title="Esa fecha no se cuenta ni se registra">
                       <Check className="h-3 w-3" />
-                      Pagado este mes
+                      Pagado ({formatDate(paidOn, "d MMM")})
                     </Badge>
-                  ) : schedule.overdue > 0 ? (
+                  ) : schedule.overdue > 0 && !stopped ? (
                     <Badge
                       tone="warning"
                       title="Cuotas vencidas sin registrar. Usa 'Aplicar pendientes' o márcalo como pagado."
@@ -196,11 +224,16 @@ export function RecurringSection({
                     ? reserveOpen
                       ? `Apartado desde ${formatDate(rule.next_run, "d MMM yyyy")}`
                       : `Se aparta el ${formatDate(rule.next_run, "d MMM yyyy")}`
-                    : paidThisMonth
-                    ? "No se cuenta este mes"
-                    : `Próximo ${formatDate(schedule.next, "d MMM yyyy")}`}{" "}
+                    : status === "ended"
+                      ? "Sin pagos pendientes"
+                      : status === "paused"
+                        ? "No se registra mientras esté pausado"
+                        : `Próximo ${short(schedule.next)}`}{" "}
                   · {rule.account_name}
                 </p>
+                {rangeLabel ? (
+                  <p className="text-[10px] text-muted-foreground">{rangeLabel}</p>
+                ) : null}
                 </div>
                 <span
                   className={`tabular shrink-0 text-xs font-medium ${
@@ -234,30 +267,29 @@ export function RecurringSection({
                       </Button>
                     ) : null}
                   </>
-                ) : (
+                ) : paidOn || canMarkPaid ? (
                   <Button
                     variant="ghost"
                     size="sm"
                     className="h-7 px-2 text-[10px]"
+                    title={
+                      paidOn
+                        ? "Vuelve a contar ese pago"
+                        : `Marca el pago del ${short(rule.next_run)} como hecho por fuera`
+                    }
                     disabled={pending && busy === rule.id}
                     onClick={() =>
                       run(
-                        () =>
-                          setRecurringSkipped(
-                            rule.id,
-                            paidThisMonth ? null : currentMonth,
-                          ),
-                        paidThisMonth
-                          ? "Se volverá a contar este mes"
-                          : "Marcado como pagado este mes",
+                        () => setRecurringSkipped(rule.id, !paidOn),
+                        paidOn ? "Ese pago se vuelve a contar" : "Marcado como pagado",
                         rule.id,
                       )
                     }
                   >
                     <Check className="h-3 w-3" />
-                    {paidThisMonth ? "Desmarcar" : "Ya pagué"}
+                    {paidOn ? "Deshacer" : "Ya pagué"}
                   </Button>
-                )}
+                ) : null}
                 <RecurringDialog
                   accounts={accounts}
                   categories={categories}
@@ -268,7 +300,7 @@ export function RecurringSection({
                     </Button>
                   }
                 />
-                {rule.reserve ? null : (
+                {rule.reserve || stopped || status === "ended" || paidOn === rule.next_run ? null : (
                   <Button
                     variant="ghost"
                     size="icon"
@@ -290,19 +322,19 @@ export function RecurringSection({
                   variant="ghost"
                   size="icon"
                   className="h-7 w-7"
-                  aria-label={rule.active ? "Pausar" : "Activar"}
+                  aria-label={stopped ? "Activar" : "Pausar"}
                   onClick={() =>
                     run(
-                      () => setRecurringActive(rule.id, !rule.active),
-                      rule.active ? "Recurrente pausado" : "Recurrente activado",
+                      () => setRecurringActive(rule.id, stopped),
+                      stopped ? "Recurrente activado" : "Recurrente pausado",
                       rule.id,
                     )
                   }
                 >
-                  {rule.active ? (
-                    <Pause className="h-3.5 w-3.5" />
-                  ) : (
+                  {stopped ? (
                     <Play className="h-3.5 w-3.5" />
+                  ) : (
+                    <Pause className="h-3.5 w-3.5" />
                   )}
                 </Button>
                 {/* La del sueldo volvería a crearse sola: se pausa. */}

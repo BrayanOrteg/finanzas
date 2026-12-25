@@ -57,8 +57,13 @@ CREATE TABLE IF NOT EXISTS recurring_rules (
   start_date TEXT NOT NULL,
   end_date TEXT,
   next_run TEXT NOT NULL,
-  -- 'YYYY-MM' del mes que ya se pagó y no debe contarse (se limpia al cambiar de mes).
-  skipped_month TEXT,
+  -- Ocurrencia que ya pagaste por fuera ("Ya pagué"): no se cuenta ni se
+  -- registra. Es una fecha, no un mes; se limpia cuando la regla la pasa.
+  skipped_on TEXT,
+  -- Pausa por fechas: sin registrar ni contar entre estas dos (ambas incluidas).
+  -- Sin fecha de fin, la pausa sigue hasta que la reactives.
+  paused_from TEXT,
+  paused_until TEXT,
   active INTEGER NOT NULL DEFAULT 1,
   auto_post INTEGER NOT NULL DEFAULT 1,
   -- 1 = la plata se aparta y solo se descuenta cuando dices que la usaste.
