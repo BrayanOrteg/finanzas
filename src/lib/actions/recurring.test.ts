@@ -195,3 +195,20 @@ test("sin ingreso configurado no se toca ninguna regla", async () => {
   await autoPostDue();
   assert.deepEqual(incomeRules(), before);
 });
+
+test("B-5: si una parte falla, las demás corren y se avisa el error", async () => {
+  const rule = makeRule({ account_id: makeAccount(), name: "Arriendo", start_date: "2026-12-05" });
+  await configure(500_000_000, 30);
+  db.exec("DELETE FROM recurring_rules WHERE managed IS NOT NULL");
+  db.exec("CREATE TEMP TRIGGER falla BEFORE INSERT ON recurring_rules BEGIN SELECT RAISE(ABORT, 'falla'); END");
+  const log = console.error;
+  console.error = () => {};
+  try {
+    const result = await autoPostDue();
+    assert.equal(result.ok, false);
+    assert.deepEqual(posted().map((row) => row.recurring_id), [rule], "lo vencido se registró igual");
+  } finally {
+    console.error = log;
+    db.exec("DROP TRIGGER falla");
+  }
+});

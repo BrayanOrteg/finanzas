@@ -108,7 +108,7 @@ function saveTransaction(type: "income" | "expense", amount: number, description
 
 async function send(chatId: number | string, text: string) {
   try {
-    await fetch(`${API}/sendMessage`, {
+    const response = await fetch(`${API}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -117,6 +117,9 @@ async function send(chatId: number | string, text: string) {
         disable_web_page_preview: true,
       }),
     });
+    if (!response.ok) {
+      console.error("Telegram no aceptó el mensaje:", response.status, await response.text());
+    }
   } catch (error) {
     console.error("No se pudo enviar el mensaje:", error);
   }
@@ -284,7 +287,10 @@ async function poll() {
         // Sin chat autorizado el bot no obedece a nadie: un token de BotFather
         // filtrado no puede leer ni mover plata. Se responde el chat.id para
         // que el dueño pueda configurarlo.
+        // Cada rechazo se reconoce: si no, getUpdates devuelve el mismo mensaje
+        // al instante y el bot responde sin parar hasta que Telegram lo frena.
         if (!allowed) {
+          ack(update.update_id);
           await send(
             message.chat.id,
             `⛔ El bot no tiene chat autorizado.\nTu chat ID es ${message.chat.id}.\n` +
@@ -293,6 +299,7 @@ async function poll() {
           continue;
         }
         if (String(message.chat.id) !== allowed) {
+          ack(update.update_id);
           await send(message.chat.id, "⛔ Este bot es privado.");
           continue;
         }

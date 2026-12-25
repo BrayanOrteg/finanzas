@@ -1,5 +1,7 @@
 import { db, DB_PATH } from "@/lib/db";
 import { isAuthorized, unauthorized } from "@/lib/api-auth";
+import { PAYMENT_DATES_KEY } from "@/lib/migrations/payment-dates";
+import { ADOPTION_NOTICE_KEY, SYNC_PAUSED_KEY } from "@/lib/salary-rules";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -12,6 +14,18 @@ function csvEscape(value: unknown): string {
   if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
   return text;
 }
+
+/**
+ * Ajustes que no son datos tuyos: el token de la API (un secreto), el avance del
+ * bot y marcas internas de la app. Un respaldo no debe llevarlos.
+ */
+const PRIVATE_SETTINGS = [
+  "api_token",
+  "telegram_offset",
+  PAYMENT_DATES_KEY,
+  ADOPTION_NOTICE_KEY,
+  SYNC_PAUSED_KEY,
+];
 
 /** Centavos guardados → pesos. El importador lee pesos, no centavos. */
 function pesos(cents: unknown): string {
@@ -90,20 +104,23 @@ export async function GET(request: Request) {
     });
   }
 
-  const tables = [
-    "settings",
-    "accounts",
-    "categories",
-    "transactions",
-    "debts",
-    "budgets",
-    "family_members",
-    "family_entries",
-    "recurring_rules",
-  ];
+  // Todas las tablas, también las que se agreguen después: una lista fija se
+  // quedaba atrás (faltaban el plan de compras y las deudas compartidas).
+  const tables = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    )
+    .all() as Array<{ name: string }>;
   const data: Record<string, unknown> = {};
-  for (const table of tables) {
-    data[table] = db.prepare(`SELECT * FROM ${table}`).all();
+  for (const { name } of tables) {
+    data[name] =
+      name === "settings"
+        ? db
+            .prepare(
+              `SELECT * FROM settings WHERE key NOT IN (${PRIVATE_SETTINGS.map(() => "?").join(", ")})`,
+            )
+            .all(...PRIVATE_SETTINGS)
+        : db.prepare(`SELECT * FROM "${name}"`).all();
   }
 
   return new Response(

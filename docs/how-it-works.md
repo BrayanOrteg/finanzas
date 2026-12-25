@@ -105,7 +105,9 @@ pnpm seed           # borra lo que haya y carga datos demo
 pnpm reset          # borra todos los datos y deja la app vacía
 ```
 
-También puedes hacerlo desde **Ajustes → Datos**.
+También puedes hacerlo desde **Ajustes → Datos**. Borrar todo también deja en cero el perfil
+(fecha de ingreso, auxilios, días de nómina). Se conservan los valores de ley, tus límites de
+endeudamiento y el token de la API.
 
 ## Script de control (`finanzas.sh`)
 
@@ -522,7 +524,7 @@ Authorization: Bearer <token>
 | `/api/summary` | GET | Resumen del mes, liquidez, deudas, familia y promedios. `?month=2026-11` |
 | `/api/transactions` | GET | Movimientos paginados. `?limit=30&month=2026-11&type=expense` |
 | `/api/transactions` | POST | Registra un movimiento |
-| `/api/export?format=json` | GET | Exporta todas las tablas (JSON) |
+| `/api/export?format=json` | GET | Exporta todas las tablas (JSON), sin el token de la API ni marcas internas |
 | `/api/export?format=csv` | GET | Exporta los movimientos (CSV) |
 | `/api/backup` | GET | Descarga la base de datos SQLite |
 
@@ -541,7 +543,9 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 En `POST /api/transactions` puedes enviar `amount` (pesos, acepta `25.000`) o `amountCents`,
 y opcionalmente `date`, `description`, `categoryId`, `categoryName`, `accountId`,
-`toAccountId`, `scope` (`personal` | `family`) y `familyMemberId`.
+`toAccountId`, `scope` (`personal` | `family`) y `familyMemberId`. Si mandas un `accountId`,
+`toAccountId` o `familyMemberId` que no existe (o una cuenta archivada), responde **400** con
+`{ error }` y no guarda nada; antes el movimiento caía en la cuenta por defecto sin avisar.
 
 Los enlaces de exportación y backup dentro de la app incluyen `?token=...` para que el
 navegador pueda descargarlos directamente.
@@ -588,7 +592,8 @@ Comandos:
 El bot usa la cuenta de efectivo/banco/ahorro más antigua y la categoría "Otros" por
 defecto; el chat autorizado se fija en `.env.local` (`TELEGRAM_CHAT_ID`) o en
 **Ajustes → Bot / API**. Sin chat autorizado el bot no hace nada: responde con tu chat ID
-para que lo copies y lo pegues en la configuración.
+para que lo copies y lo pegues en la configuración. Responde una sola vez por mensaje, también
+a un chat ajeno ("Este bot es privado"); antes repetía la respuesta sin parar.
 
 ## Acceso desde el celular
 

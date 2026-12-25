@@ -34,8 +34,9 @@ export function clearAllData() {
     db.exec("DELETE FROM accounts");
 
     // El perfil y los parámetros personales también vuelven a cero para que
-    // puedas empezar con tus propios datos. Los valores de ley (UVT, topes)
-    // se conservan.
+    // puedas empezar con tus propios datos. Se conservan los valores de ley
+    // (UVT, topes), tus límites (endeudamiento, meses de emergencia) y el token
+    // de la API, para no romper el bot ni los atajos que ya lo usan.
     const resets: Record<string, string> = {
       onboarded: "0",
       profile_name: "",
@@ -48,6 +49,11 @@ export function clearAllData() {
       salary_extra_annual: "0",
       tax_other_assets: "0",
       tax_deductions: "0",
+      job_start_date: "",
+      salary_auxiliaries: "0",
+      salary_day: "30",
+      salary_day_2: "",
+      telegram_offset: "0",
       [ADOPTION_NOTICE_KEY]: "",
       [SYNC_PAUSED_KEY]: "",
     };

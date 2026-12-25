@@ -158,6 +158,17 @@ export async function importTransactions(input: {
 
   if (!rows.length) return { ok: false, error: "Ninguna fila tiene datos válidos" };
 
+  // Con un id que no existe, el INSERT falla y se deshace todo: mejor decir por qué.
+  const account = db
+    .prepare("SELECT archived FROM accounts WHERE id = ?")
+    .get(input.accountId) as { archived: number } | undefined;
+  if (!account || account.archived) {
+    return { ok: false, error: "La cuenta no existe o está archivada" };
+  }
+  if (input.categoryId && !db.prepare("SELECT 1 FROM categories WHERE id = ?").get(input.categoryId)) {
+    return { ok: false, error: "La categoría no existe" };
+  }
+
   let inserted = 0;
   let skipped = 0;
 

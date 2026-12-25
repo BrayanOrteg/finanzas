@@ -472,21 +472,27 @@ export async function releaseReserve(id: number): Promise<ActionResult> {
 export async function autoPostDue(): Promise<
   ActionResult<{ posted: number; labels: string[] }>
 > {
+  // Las tres partes corren siempre: que falle una no impide las otras. Si alguna
+  // falla se devuelve el primer error, para que la app lo diga y reintente
+  // (registrar lo vencido no repite lo que ya entró).
+  let error: string | null = null;
   try {
     tx(() => ensureSalaryRule(db));
-  } catch (error) {
-    // Crear la regla no puede impedir registrar lo ya pendiente.
-    console.error(error);
+  } catch (cause) {
+    console.error(cause);
+    error = "No se pudo preparar la regla del sueldo";
   }
   const result = await postDueRecurring();
+  if (!result.ok) error ??= result.error;
   let shareLabels: string[] = [];
   try {
     shareLabels = postAutoShares();
-  } catch (error) {
-    console.error(error);
+  } catch (cause) {
+    console.error(cause);
+    error ??= "No se pudieron registrar los abonos automáticos";
   }
-  if (shareLabels.length === 0) return result;
-  revalidatePath("/", "layout");
+  if (shareLabels.length > 0) revalidatePath("/", "layout");
+  if (error) return { ok: false, error };
   const labels = [...(result.ok ? (result.data?.labels ?? []) : []), ...shareLabels];
   return { ok: true, data: { posted: labels.length, labels } };
 }

@@ -1,5 +1,5 @@
 import { db, lastId } from "@/lib/db";
-import { getAccounts, getCategories, getTransactions } from "@/lib/queries";
+import { getAccounts, getCategories, getFamilyMemberRefs, getTransactions } from "@/lib/queries";
 import { isAuthorized, unauthorized } from "@/lib/api-auth";
 import { todayISO } from "@/lib/finance/dates";
 import { parseAmountToCents } from "@/lib/finance/money";
@@ -62,19 +62,24 @@ export async function POST(request: Request) {
     return json({ error: "No hay cuentas creadas. Crea una en Ajustes." }, 400);
   }
 
+  // Un id que no existe es un error de quien llama: antes caía en la cuenta por
+  // defecto y el movimiento quedaba en otra cuenta sin avisar.
+  const requested = body.accountId !== undefined ? accounts.find((item) => item.id === Number(body.accountId)) : undefined;
+  if (body.accountId !== undefined && !requested) {
+    return json({ error: "accountId no existe o está archivada" }, 400);
+  }
   const account =
-    (body.accountId !== undefined
-      ? accounts.find((item) => item.id === Number(body.accountId))
-      : undefined) ??
+    requested ??
     accounts.find((item) => ["cash", "bank", "savings"].includes(item.type)) ??
     accounts[0];
 
+  const requestedTo =
+    body.toAccountId !== undefined ? accounts.find((item) => item.id === Number(body.toAccountId)) : undefined;
+  if (type === "transfer" && body.toAccountId !== undefined && !requestedTo) {
+    return json({ error: "toAccountId no existe o está archivada" }, 400);
+  }
   const toAccount =
-    type === "transfer"
-      ? (body.toAccountId !== undefined
-          ? accounts.find((item) => item.id === Number(body.toAccountId))
-          : undefined) ?? accounts.find((item) => item.id !== account.id)
-      : null;
+    type === "transfer" ? (requestedTo ?? accounts.find((item) => item.id !== account.id)) : null;
 
   if (type === "transfer" && (!toAccount || toAccount.id === account.id)) {
     return json({ error: "Transferencia requiere una cuenta destino distinta." }, 400);
@@ -104,6 +109,9 @@ export async function POST(request: Request) {
     scope === "family" && body.familyMemberId !== undefined
       ? Number(body.familyMemberId)
       : null;
+  if (familyMemberId !== null && !getFamilyMemberRefs().some((member) => member.id === familyMemberId)) {
+    return json({ error: "familyMemberId no existe" }, 400);
+  }
   const source = body.source === "telegram" ? "telegram" : "manual";
   const description = String(body.description ?? "").slice(0, 200);
   const notes = body.notes ? String(body.notes).slice(0, 500) : null;
@@ -111,7 +119,9 @@ export async function POST(request: Request) {
   // Las transferencias son dos piernas en una fila: siempre afectan ambos saldos.
   const counted = type === "transfer" ? 1 : body.counted === false || body.counted === 0 ? 0 : 1;
 
-  const result = db
+  let result: ReturnType<ReturnType<typeof db.prepare>["run"]>;
+  try {
+    result = db
     .prepare(
       `INSERT INTO transactions
         (date, type, amount, account_id, to_account_id, category_id, family_member_id, scope, counted, description, notes, source)
@@ -131,6 +141,10 @@ export async function POST(request: Request) {
       notes,
       source,
     );
+  } catch (error) {
+    console.error(error);
+    return json({ error: "No se pudo guardar el movimiento" }, 500);
+  }
 
   const id = lastId(result);
 

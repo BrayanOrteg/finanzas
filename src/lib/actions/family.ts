@@ -44,22 +44,25 @@ export async function saveFamilyMember(
 
 export async function deleteFamilyMember(id: number): Promise<ActionResult> {
   try {
-    // Los movimientos que creó la app para este familiar se van con él.
-    db.prepare(
-      `DELETE FROM transactions WHERE family_entry_id IN (
-        SELECT id FROM family_entries WHERE member_id = ?
-      )`,
-    ).run(id);
-    db.prepare(
-      `DELETE FROM transactions WHERE id IN (
-        SELECT transaction_id FROM family_entries
-        WHERE member_id = ? AND transaction_id IS NOT NULL
-      )`,
-    ).run(id);
-    deleteShareMovements("s.member_id = ?", id);
-    db.prepare("DELETE FROM family_members WHERE id = ?").run(id);
-    revalidatePath("/", "layout");
-    return { ok: true };
+    // Varias escrituras: o entran todas o ninguna.
+    return tx(() => {
+      // Los movimientos que creó la app para este familiar se van con él.
+      db.prepare(
+        `DELETE FROM transactions WHERE family_entry_id IN (
+          SELECT id FROM family_entries WHERE member_id = ?
+        )`,
+      ).run(id);
+      db.prepare(
+        `DELETE FROM transactions WHERE id IN (
+          SELECT transaction_id FROM family_entries
+          WHERE member_id = ? AND transaction_id IS NOT NULL
+        )`,
+      ).run(id);
+      deleteShareMovements("s.member_id = ?", id);
+      db.prepare("DELETE FROM family_members WHERE id = ?").run(id);
+      revalidatePath("/", "layout");
+      return { ok: true };
+    });
   } catch (error) {
     console.error(error);
     return { ok: false, error: "No se pudo eliminar el familiar" };
@@ -97,64 +100,86 @@ export async function saveFamilyEntry(
   }
 
   try {
-    const existing = data.id
-      ? (db
-          .prepare("SELECT transaction_id FROM family_entries WHERE id = ?")
-          .get(data.id) as { transaction_id: number | null } | undefined)
-      : undefined;
-    if (data.id && !existing) {
-      return { ok: false, error: "Registro no encontrado" };
-    }
-
-    let transactionId: number | null = existing?.transaction_id ?? null;
-
-    if (data.countedInAccount) {
-      // El movimiento ya está en la cuenta: si existía uno vinculado pasa a
-      // informativo para que no se descuente otra vez.
-      if (transactionId) {
-        db.prepare("UPDATE transactions SET counted = 0 WHERE id = ?").run(transactionId);
+    return tx(() => {
+      const existing = data.id
+        ? (db
+            .prepare("SELECT transaction_id FROM family_entries WHERE id = ?")
+            .get(data.id) as { transaction_id: number | null } | undefined)
+        : undefined;
+      if (data.id && !existing) {
+        return { ok: false, error: "Registro no encontrado" };
       }
-    } else if (data.accountId) {
-      const type = data.direction === "they_owe_me" ? "expense" : "income";
-      const description = data.description.trim() || (
-        data.direction === "they_owe_me" ? "Préstamo a familiar" : "Dinero de familiar"
-      );
-      if (transactionId) {
+
+      let transactionId: number | null = existing?.transaction_id ?? null;
+
+      if (data.countedInAccount) {
+        // El movimiento ya está en la cuenta: si existía uno vinculado pasa a
+        // informativo para que no se descuente otra vez.
+        if (transactionId) {
+          db.prepare("UPDATE transactions SET counted = 0 WHERE id = ?").run(transactionId);
+        }
+      } else if (data.accountId) {
+        const type = data.direction === "they_owe_me" ? "expense" : "income";
+        const description = data.description.trim() || (
+          data.direction === "they_owe_me" ? "Préstamo a familiar" : "Dinero de familiar"
+        );
+        if (transactionId) {
+          db.prepare(
+            `UPDATE transactions SET date = ?, type = ?, amount = ?, account_id = ?,
+              category_id = NULL, family_member_id = ?, scope = 'family', counted = 1,
+              description = ?, source = 'manual' WHERE id = ?`,
+          ).run(
+            data.date,
+            type,
+            data.amount,
+            data.accountId,
+            data.memberId,
+            description,
+            transactionId,
+          );
+        } else {
+          const result = db.prepare(
+            `INSERT INTO transactions
+              (date, type, amount, account_id, to_account_id, category_id, family_member_id, scope, counted, description, notes, source)
+             VALUES (?, ?, ?, ?, NULL, NULL, ?, 'family', 1, ?, NULL, 'manual')`,
+          ).run(
+            data.date,
+            type,
+            data.amount,
+            data.accountId,
+            data.memberId,
+            description,
+          );
+          transactionId = lastId(result);
+        }
+      }
+
+      if (data.id) {
         db.prepare(
-          `UPDATE transactions SET date = ?, type = ?, amount = ?, account_id = ?,
-            category_id = NULL, family_member_id = ?, scope = 'family', counted = 1,
-            description = ?, source = 'manual' WHERE id = ?`,
+          `UPDATE family_entries SET member_id = ?, direction = ?, amount = ?, date = ?,
+            due_date = ?, account_id = ?, transaction_id = ?, counted_in_account = ?,
+            description = ? WHERE id = ?`,
         ).run(
-          data.date,
-          type,
-          data.amount,
-          data.accountId,
           data.memberId,
-          description,
+          data.direction,
+          data.amount,
+          data.date,
+          data.dueDate ?? null,
+          data.accountId ?? null,
           transactionId,
+          data.countedInAccount ? 1 : 0,
+          data.description.trim(),
+          data.id,
         );
-      } else {
-        const result = db.prepare(
-          `INSERT INTO transactions
-            (date, type, amount, account_id, to_account_id, category_id, family_member_id, scope, counted, description, notes, source)
-           VALUES (?, ?, ?, ?, NULL, NULL, ?, 'family', 1, ?, NULL, 'manual')`,
-        ).run(
-          data.date,
-          type,
-          data.amount,
-          data.accountId,
-          data.memberId,
-          description,
-        );
-        transactionId = lastId(result);
+        // El monto pudo bajar de lo ya abonado: recorta lo pagado y el estado.
+        setFamilyPaid(data.id, 0);
+        revalidatePath("/", "layout");
+        return { ok: true, data: data.id };
       }
-    }
-
-    if (data.id) {
-      db.prepare(
-        `UPDATE family_entries SET member_id = ?, direction = ?, amount = ?, date = ?,
-          due_date = ?, account_id = ?, transaction_id = ?, counted_in_account = ?,
-          description = ? WHERE id = ?`,
+      const result = db.prepare(
+        `INSERT INTO family_entries
+          (member_id, direction, amount, date, due_date, account_id, transaction_id, counted_in_account, description)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         data.memberId,
         data.direction,
@@ -165,30 +190,10 @@ export async function saveFamilyEntry(
         transactionId,
         data.countedInAccount ? 1 : 0,
         data.description.trim(),
-        data.id,
       );
-      // El monto pudo bajar de lo ya abonado: recorta lo pagado y el estado.
-      setFamilyPaid(data.id, 0);
       revalidatePath("/", "layout");
-      return { ok: true, data: data.id };
-    }
-    const result = db.prepare(
-      `INSERT INTO family_entries
-        (member_id, direction, amount, date, due_date, account_id, transaction_id, counted_in_account, description)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      data.memberId,
-      data.direction,
-      data.amount,
-      data.date,
-      data.dueDate ?? null,
-      data.accountId ?? null,
-      transactionId,
-      data.countedInAccount ? 1 : 0,
-      data.description.trim(),
-    );
-    revalidatePath("/", "layout");
-    return { ok: true, data: lastId(result) };
+      return { ok: true, data: lastId(result) };
+    });
   } catch (error) {
     console.error(error);
     return { ok: false, error: "No se pudo guardar el registro" };
@@ -258,20 +263,22 @@ export async function registerFamilyPayment(
 
 export async function deleteFamilyEntry(id: number): Promise<ActionResult> {
   try {
-    const row = db
-      .prepare("SELECT transaction_id FROM family_entries WHERE id = ?")
-      .get(id) as { transaction_id: number | null } | undefined;
-    if (!row) return { ok: false, error: "Registro no encontrado" };
+    return tx(() => {
+      const row = db
+        .prepare("SELECT transaction_id FROM family_entries WHERE id = ?")
+        .get(id) as { transaction_id: number | null } | undefined;
+      if (!row) return { ok: false, error: "Registro no encontrado" };
 
-    // Los dos los creó la app: el movimiento del préstamo y sus abonos. Sin el
-    // préstamo sobran, y dejar los abonos inflaría la cuenta.
-    db.prepare("DELETE FROM transactions WHERE family_entry_id = ?").run(id);
-    if (row.transaction_id) {
-      db.prepare("DELETE FROM transactions WHERE id = ?").run(row.transaction_id);
-    }
-    db.prepare("DELETE FROM family_entries WHERE id = ?").run(id);
-    revalidatePath("/", "layout");
-    return { ok: true };
+      // Los dos los creó la app: el movimiento del préstamo y sus abonos. Sin el
+      // préstamo sobran, y dejar los abonos inflaría la cuenta.
+      db.prepare("DELETE FROM transactions WHERE family_entry_id = ?").run(id);
+      if (row.transaction_id) {
+        db.prepare("DELETE FROM transactions WHERE id = ?").run(row.transaction_id);
+      }
+      db.prepare("DELETE FROM family_entries WHERE id = ?").run(id);
+      revalidatePath("/", "layout");
+      return { ok: true };
+    });
   } catch (error) {
     console.error(error);
     return { ok: false, error: "No se pudo eliminar el registro" };

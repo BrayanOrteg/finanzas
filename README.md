@@ -48,7 +48,8 @@ pnpm start
 
 Al abrir la app (carga completa de página, una vez por día y pestaña) se registra todo lo vencido:
 **nómina, arriendo, servicios, cuotas recurrentes**. Sale un aviso con lo que se registró, no en
-silencio; si algo no pasó, lo borras o marcás "ya pagué este mes" en Movimientos.
+silencio; si algo no pasó, lo borras o marcás "ya pagué este mes" en Movimientos. Si el
+registro falla, la app lo avisa y lo reintenta al recargar.
 
 Para eso la app mantiene la regla recurrente de tu sueldo desde **Ajustes → Perfil** (ingreso neto
 mensual y día de nómina): si ya tenés una, usa esa; si no, la crea. El monto y el día se cambian en

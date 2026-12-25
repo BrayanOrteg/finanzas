@@ -83,3 +83,17 @@ test("B-1: bajar el monto por debajo de lo abonado deja el préstamo saldado", a
   assert.equal(entry.paid_amount, 30_000_000);
   assert.equal(entry.status, "settled");
 });
+
+test("B-6: si guardar el préstamo falla a mitad, no queda el movimiento suelto", async () => {
+  db.exec("CREATE TEMP TRIGGER falla BEFORE INSERT ON family_entries BEGIN SELECT RAISE(ABORT, 'falla'); END");
+  try {
+    const log = console.error;
+    console.error = () => {};
+    const saved = await saveFamilyEntry(loan());
+    console.error = log;
+    assert.equal(saved.ok, false);
+    assert.equal(movements(), 0);
+  } finally {
+    db.exec("DROP TRIGGER falla");
+  }
+});
