@@ -21,15 +21,10 @@ import {
   formatPercent,
   parseAmountToCents,
 } from "@/lib/finance/money";
-import { primaYearAmount, type PrimaReceipts } from "@/lib/finance/benefits";
+import type { PrimaReceipts } from "@/lib/finance/benefits";
 import { todayISO } from "@/lib/finance/dates";
-import {
-  computeSalary,
-  declarationStatus,
-  estimateIncomeTax,
-  projectThreshold,
-  TAX_RULES_2026,
-} from "@/lib/finance/tax";
+import { projectThreshold, TAX_RULES_2026 } from "@/lib/finance/tax";
+import { taxInputsFromSettings } from "@/lib/finance/tax-inputs";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -80,11 +75,14 @@ export function TaxView({
   settings,
   accountAssets,
   annualExpenses,
+  averageIncome,
   primaReceipts,
 }: {
   settings: Settings;
   accountAssets: number;
   annualExpenses: number;
+  /** Ingreso promedio reciente: respaldo del bruto si no está en Ajustes. */
+  averageIncome: number;
   /** Semestres de prima ya recibidos: cuentan por lo que llegó. */
   primaReceipts: PrimaReceipts;
 }) {
@@ -121,54 +119,34 @@ export function TaxView({
   const uvtCents = moneyInput(uvt) || TAX_RULES_2026.uvt;
   const smmlvCents = moneyInput(smmlv) || TAX_RULES_2026.smmlv;
 
-  const grossMonthlySetting = Number(settings.salary_gross || 0);
-  const netMonthlySetting = Number(settings.monthly_income || 0);
-  const isProxy = grossMonthlySetting <= 0;
-  const grossMonthly = grossMonthlySetting > 0 ? grossMonthlySetting : netMonthlySetting;
-
-  const auxiliaries = Number(settings.salary_auxiliaries || 0);
-  const salary = computeSalary({
-    gross: grossMonthly,
+  // Misma fórmula que el dashboard (finance/tax-inputs); aquí con lo que estás editando.
+  const {
+    grossMonthly,
+    isProxy,
     auxiliaries,
-    healthPct: Number(settings.salary_health_pct || 4),
-    pensionPct: Number(settings.salary_pension_pct || 4),
-    solidarityPct:
-      !settings.salary_solidarity_pct || settings.salary_solidarity_pct === "auto"
-        ? "auto"
-        : Number(settings.salary_solidarity_pct),
-    other: 0,
-    smmlv: smmlvCents,
-  });
-
-  // La prima es un pago laboral del año en que se recibe, así que entra al ingreso
-  // bruto de este cálculo (y se exime dentro del 25 % global del art. 206 num. 10).
-  // Las cesantías NO entran: son renta exenta (art. 206 num. 4) a este nivel de ingreso.
-  const primaAnnual = primaYearAmount(
-    baseYear,
-    { grossMonthly, startDate: settings.job_start_date || null },
-    undefined,
-    primaReceipts,
-  );
-  const grossAnnual = (grossMonthly + auxiliaries) * 12 + primaAnnual + moneyInput(extraAnnual);
-  const contributionsAnnual = (salary.health + salary.pension + salary.solidarity) * 12;
-  const assets = accountAssets + moneyInput(otherAssets);
-
-  const status = declarationStatus({
-    grossAnnual,
-    assets,
-    consumption: annualExpenses,
-    uvt: uvtCents,
-    incomeThresholdUvt: Number(incomeUvt) || TAX_RULES_2026.incomeThresholdUvt,
-    assetsThresholdUvt: Number(assetsUvt) || TAX_RULES_2026.assetsThresholdUvt,
-    consumptionThresholdUvt:
-      Number(consumptionUvt) || TAX_RULES_2026.consumptionThresholdUvt,
-  });
-
-  const estimate = estimateIncomeTax({
+    salary,
+    primaAnnual,
     grossAnnual,
     contributionsAnnual,
-    deductionsAnnual: moneyInput(deductions),
-    uvt: uvtCents,
+    assets,
+    status,
+    estimate,
+  } = taxInputsFromSettings(settings, {
+    averageIncome,
+    accountAssets,
+    annualExpenses,
+    year: baseYear,
+    primaReceipts,
+    overrides: {
+      uvt: uvtCents,
+      smmlv: smmlvCents,
+      otherAssets: moneyInput(otherAssets),
+      deductions: moneyInput(deductions),
+      extraAnnual: moneyInput(extraAnnual),
+      incomeUvt: Number(incomeUvt) || TAX_RULES_2026.incomeThresholdUvt,
+      assetsUvt: Number(assetsUvt) || TAX_RULES_2026.assetsThresholdUvt,
+      consumptionUvt: Number(consumptionUvt) || TAX_RULES_2026.consumptionThresholdUvt,
+    },
   });
 
   const incomeCheck = status.checks[0];
@@ -337,8 +315,8 @@ export function TaxView({
               <div className="rounded-xl border border-warning/25 bg-warning/5 p-3 text-xs">
                 <p className="font-medium text-warning">Falta tu sueldo bruto</p>
                 <p className="mt-1 text-muted-foreground">
-                  Estoy usando tu ingreso neto como aproximación, así que el impuesto
-                  puede quedar subestimado.
+                  Estoy usando tu ingreso promedio de los últimos meses (o el neto de Ajustes)
+                  como aproximación, así que el impuesto puede quedar subestimado.
                 </p>
                 <Link
                   href="/ajustes"
@@ -406,8 +384,9 @@ export function TaxView({
               </Field>
             </div>
             <p className="text-[10px] leading-relaxed text-muted-foreground">
-              Si recibes prima, súmala en “otros pagos”. La app ya descuenta los aportes
-              obligatorios y la renta exenta del 25 %.
+              La prima ya está incluida; las cesantías no se suman aquí (son exentas hasta 350
+              UVT de ingreso mensual promedio). La app ya descuenta los aportes obligatorios y la
+              renta exenta del 25 %.
             </p>
           </CardContent>
         </Card>

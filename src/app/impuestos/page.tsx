@@ -1,4 +1,10 @@
-import { getAnnualTotals, getGrossAssets, getPrimaReceipts, getSettings } from "@/lib/queries";
+import {
+  getAnnualTotals,
+  getGrossAssets,
+  getMonthlyAverages,
+  getPrimaReceipts,
+  getSettings,
+} from "@/lib/queries";
 import { PageHeader } from "@/components/ui/page-header";
 import { TaxView } from "@/components/tax/tax-view";
 
@@ -17,6 +23,7 @@ export default function TaxPage() {
         settings={settings}
         accountAssets={accountAssets}
         annualExpenses={annual.expenses}
+        averageIncome={getMonthlyAverages(3).income}
         primaReceipts={getPrimaReceipts()}
       />
     </div>

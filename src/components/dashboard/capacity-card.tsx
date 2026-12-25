@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { Gauge } from "lucide-react";
 import { computeCapacity } from "@/lib/finance/capacity";
-import { formatMoney, formatPercent } from "@/lib/finance/money";
+import { formatMoney, formatNumber, formatPercent } from "@/lib/finance/money";
+import { DEFAULT_DEBT_RATE_EA } from "@/lib/finance/card";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,7 +23,7 @@ export function CapacityCard({
     netIncome,
     existingInstallments,
     maxDtiPct: dtiLimit,
-    annualRateEa: 24,
+    annualRateEa: DEFAULT_DEBT_RATE_EA,
     termMonths: 60,
     totalDebtBalance,
   });
@@ -83,7 +84,7 @@ export function CapacityCard({
           </div>
         </div>
         <p className="text-[10px] leading-relaxed text-muted-foreground">
-          Estimado con tasa 24% EA a 60 meses. Ajusta los supuestos en la calculadora.
+          Estimado con tasa {formatNumber(DEFAULT_DEBT_RATE_EA, 1)}% EA a 60 meses. Ajusta los supuestos en la calculadora.
         </p>
       </CardContent>
     </Card>

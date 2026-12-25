@@ -1,9 +1,13 @@
 import Link from "next/link";
 import { ArrowRight, ShoppingBag, TrendingDown, TrendingUp, Wallet } from "lucide-react";
-import { getDashboardData, getPrimaReceipts } from "@/lib/queries";
+import {
+  getAnnualTotals,
+  getDashboardData,
+  getGrossAssets,
+  getPrimaReceipts,
+} from "@/lib/queries";
 import { buildProjection, debtsForProjection } from "@/lib/finance/projection";
-import { primaYearAmount } from "@/lib/finance/benefits";
-import { computeSalary, estimateIncomeTax, TAX_RULES_2026 } from "@/lib/finance/tax";
+import { taxInputsFromSettings } from "@/lib/finance/tax-inputs";
 import { formatMoney } from "@/lib/finance/money";
 import { formatDate, monthLabel, nowMonthKey, todayISO } from "@/lib/finance/dates";
 import { PageHeader } from "@/components/ui/page-header";
@@ -48,50 +52,15 @@ export default async function DashboardPage({
     ["cash", "bank", "savings"].includes(account.type),
   );
 
-  const taxUvt = Number(data.settings.tax_uvt || TAX_RULES_2026.uvt);
-  const taxSmmlv = Number(data.settings.tax_smmlv || TAX_RULES_2026.smmlv);
+  // Misma fórmula y mismos tres topes que /impuestos.
   const salaryConfigured = Number(data.settings.salary_gross || 0) > 0;
-  const taxGrossMonthly = salaryConfigured
-    ? Number(data.settings.salary_gross)
-    : averageIncome;
-  const taxAuxiliaries = Number(data.settings.salary_auxiliaries || 0);
-  const taxSalary = computeSalary({
-    gross: taxGrossMonthly,
-    auxiliaries: taxAuxiliaries,
-    healthPct: Number(data.settings.salary_health_pct || 4),
-    pensionPct: Number(data.settings.salary_pension_pct || 4),
-    solidarityPct:
-      !data.settings.salary_solidarity_pct || data.settings.salary_solidarity_pct === "auto"
-        ? "auto"
-        : Number(data.settings.salary_solidarity_pct),
-    other: 0,
-    smmlv: taxSmmlv,
+  const tax = taxInputsFromSettings(data.settings, {
+    averageIncome: data.averages.income,
+    accountAssets: getGrossAssets(),
+    annualExpenses: getAnnualTotals(12).expenses,
+    year: Number(todayISO().slice(0, 4)),
+    primaReceipts: getPrimaReceipts(),
   });
-  // La prima del año entra al ingreso bruto (pago laboral del año que lo recibe).
-  const taxPrima = primaYearAmount(
-    Number(todayISO().slice(0, 4)),
-    { grossMonthly: taxGrossMonthly, startDate: data.settings.job_start_date || null },
-    undefined,
-    getPrimaReceipts(),
-  );
-  const taxAnnual =
-    (taxGrossMonthly + taxAuxiliaries) * 12 +
-    taxPrima +
-    Number(data.settings.salary_extra_annual || 0);
-  const taxThresholdUvt = Number(
-    data.settings.tax_income_uvt || TAX_RULES_2026.incomeThresholdUvt,
-  );
-  const taxEstimate = estimateIncomeTax({
-    grossAnnual: taxAnnual,
-    contributionsAnnual:
-      (taxSalary.health + taxSalary.pension + taxSalary.solidarity) * 12,
-    deductionsAnnual: Number(data.settings.tax_deductions || 0),
-    uvt: taxUvt,
-  });
-  const taxIncomeUvt = taxAnnual / Math.max(1, taxUvt);
-  const taxMustDeclare = taxIncomeUvt > taxThresholdUvt;
-  const taxNearLimit =
-    !taxMustDeclare && taxIncomeUvt / Math.max(1, taxThresholdUvt) >= 0.85;
   // Siempre desde hoy: los saldos son los actuales aunque mires un mes pasado.
   const projection = buildProjection({
     startMonth: nowMonthKey(),
@@ -282,12 +251,9 @@ export default async function DashboardPage({
 
       <TaxCard
         configured={salaryConfigured}
-        annualIncome={taxAnnual}
-        incomeUvt={taxIncomeUvt}
-        thresholdUvt={taxThresholdUvt}
-        estimatedTax={taxEstimate.tax}
-        mustDeclare={taxMustDeclare}
-        nearLimit={taxNearLimit}
+        annualIncome={tax.grossAnnual}
+        status={tax.status}
+        estimatedTax={tax.estimate.tax}
       />
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">

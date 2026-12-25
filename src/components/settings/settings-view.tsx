@@ -101,6 +101,7 @@ export function SettingsView({
   const [salaryDay2, setSalaryDay2] = useState(settings.salary_day_2 ?? "");
   const [chatId, setChatId] = useState(settings.telegram_chat_id ?? "");
   const [showToken, setShowToken] = useState(false);
+  const [downloading, setDownloading] = useState<string | null>(null);
 
   const [salaryGross, setSalaryGross] = useState(
     centsToInput(Number(settings.salary_gross || 0)),
@@ -193,6 +194,36 @@ export function SettingsView({
     if (!text) return;
     navigator.clipboard.writeText(text);
     toast.success("Copiado al portapapeles");
+  }
+
+  /** Descarga con la cabecera Authorization: el token no queda en la URL ni en el historial. */
+  async function download(path: string, fallbackName: string) {
+    setDownloading(path);
+    try {
+      const response = await fetch(path, {
+        headers: { Authorization: `Bearer ${settings.api_token ?? ""}` },
+      });
+      if (!response.ok) {
+        toast.error("No se pudo descargar");
+        return;
+      }
+      const disposition = response.headers.get("Content-Disposition") ?? "";
+      const name = /filename="([^"]*)"/.exec(disposition)?.[1] ?? fallbackName;
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      // Algunos navegadores empiezan la descarga después del click.
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      toast.error("No se pudo descargar");
+    } finally {
+      setDownloading(null);
+    }
   }
 
   function handleDemo() {
@@ -819,24 +850,33 @@ export function SettingsView({
               </p>
             </CardHeader>
             <CardContent className="flex flex-col gap-2">
-              <a href={`/api/export?format=json&token=${settings.api_token ?? ""}`} download>
-                <Button variant="outline" className="w-full justify-start">
-                  <Download className="h-4 w-4" />
-                  Exportar todo (JSON)
-                </Button>
-              </a>
-              <a href={`/api/export?format=csv&token=${settings.api_token ?? ""}`} download>
-                <Button variant="outline" className="w-full justify-start">
-                  <Download className="h-4 w-4" />
-                  Exportar movimientos (CSV)
-                </Button>
-              </a>
-              <a href={`/api/backup?token=${settings.api_token ?? ""}`} download>
-                <Button variant="outline" className="w-full justify-start">
-                  <Database className="h-4 w-4" />
-                  Descargar base de datos SQLite
-                </Button>
-              </a>
+              <Button
+                variant="outline"
+                className="w-full justify-start"
+                disabled={downloading !== null}
+                onClick={() => download("/api/export?format=json", "finanzas.json")}
+              >
+                <Download className="h-4 w-4" />
+                Exportar todo (JSON)
+              </Button>
+              <Button
+                variant="outline"
+                className="w-full justify-start"
+                disabled={downloading !== null}
+                onClick={() => download("/api/export?format=csv", "finanzas.csv")}
+              >
+                <Download className="h-4 w-4" />
+                Exportar movimientos (CSV)
+              </Button>
+              <Button
+                variant="outline"
+                className="w-full justify-start"
+                disabled={downloading !== null}
+                onClick={() => download("/api/backup", "finanzas.db")}
+              >
+                <Database className="h-4 w-4" />
+                Descargar base de datos SQLite
+              </Button>
               <p className="mt-2 break-all rounded-lg border border-border bg-background/40 p-2 font-mono text-[10px] text-muted-foreground">
                 {dbPath}
               </p>

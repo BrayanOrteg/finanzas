@@ -1,5 +1,6 @@
 "use client";
 
+import { useId } from "react";
 import {
   Area,
   AreaChart,
@@ -37,12 +38,13 @@ export function ProjectionChart({
   data: ProjectionRow[];
   height?: number;
 }) {
+  const gradientId = `liquid-${useId().replace(/:/g, "")}`;
   return (
     <div style={{ height }} className="w-full">
       <ResponsiveContainer width="100%" height="100%">
         <AreaChart data={data} margin={{ top: 8, right: 6, left: 0, bottom: 0 }}>
           <defs>
-            <linearGradient id="liquidGradient" x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#3e7d70" stopOpacity={0.35} />
               <stop offset="100%" stopColor="#3e7d70" stopOpacity={0} />
             </linearGradient>
@@ -69,7 +71,7 @@ export function ProjectionChart({
             name="Saldo líquido"
             stroke="#3e7d70"
             strokeWidth={2}
-            fill="url(#liquidGradient)"
+            fill={`url(#${gradientId})`}
           />
           <Area
             type="monotone"

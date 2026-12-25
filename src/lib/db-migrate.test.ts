@@ -149,3 +149,19 @@ test("“Ya pagué” por mes pasa a ser la fecha del próximo pago, si era de e
   assert.equal(columns.includes("skipped_month"), false);
   assert.equal(read()[0].skipped_on, "2026-12-28");
 });
+
+test("abrir la base reintenta si otro proceso la tiene tomada, y se rinde si sigue así", async () => {
+  const { withBusyRetry } = await import("@/lib/db");
+  let calls = 0;
+  const value = withBusyRetry(() => {
+    calls += 1;
+    if (calls < 3) throw new Error("database is locked");
+    return "ok";
+  }, 6, 1);
+  assert.deepEqual([value, calls], ["ok", 3]);
+
+  calls = 0;
+  assert.throws(() => withBusyRetry(() => { calls += 1; throw new Error("database is locked"); }, 3, 1), /locked/);
+  assert.equal(calls, 3);
+  assert.throws(() => withBusyRetry(() => { throw new Error("no such table: x"); }, 3, 1), /no such table/);
+});

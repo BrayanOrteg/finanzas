@@ -7,7 +7,6 @@ import type { PlanningContext } from "@/lib/queries";
 import type { Account, Category, FamilyMember } from "@/lib/types";
 import type {
   CalendarEvent,
-  CalendarEventKind,
   CalendarTimeline,
 } from "@/lib/finance/calendar";
 import { formatDate } from "@/lib/finance/dates";
@@ -316,9 +315,7 @@ export function CalendarView({
             </div>
 
             <div className="mt-3 flex flex-wrap gap-3 text-[10px] text-muted-foreground">
-              {(
-                ["salary", "expense", "debt", "wishlist", "family"] as CalendarEventKind[]
-              ).map((kind) => {
+              {(Object.keys(EVENT_KIND) as Array<keyof typeof EVENT_KIND>).map((kind) => {
                 const style = EVENT_KIND[kind];
                 return (
                   <span key={kind} className="inline-flex items-center gap-1.5">

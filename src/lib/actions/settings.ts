@@ -69,8 +69,3 @@ export async function regenerateApiToken(): Promise<ActionResult<string>> {
   }
 }
 
-export async function markOnboarded(): Promise<ActionResult> {
-  setSetting("onboarded", "1");
-  revalidatePath("/", "layout");
-  return { ok: true };
-}

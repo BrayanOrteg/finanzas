@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { ArrowLeftRight, ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { getAccounts, getCategories, getFamilyMemberRefs, getRecurringRules, getSetting, getTransactions } from "@/lib/queries";
 import { nowMonthKey } from "@/lib/finance/dates";
@@ -62,6 +63,10 @@ export default async function MovementsPage({
     }
     next.set("pagina", String(target));
     return `/movimientos?${next.toString()}`;
+  }
+
+  if (page > totalPages) {
+    redirect(pageHref(totalPages));
   }
 
   return (

@@ -53,7 +53,8 @@ una base de datos SQLite en `data/finanzas.db`, sin nube, sin cuentas y sin tele
   saldo del 66,7 % y 6 cuotas pendientes). Si tu banco te da otro saldo, usa el saldo actual
   como capital y 0 cuotas pagadas.
 - **Capacidad**: cuánto puedes endeudarte según tu ingreso, cuotas actuales y DTI máximo,
-  con prueba de estrés.
+  con prueba de estrés. La tarjeta del dashboard usa la misma tasa por defecto que la
+  calculadora (27,9 % EA, `DEFAULT_DEBT_RATE_EA`).
 - **Proyección**: escenarios conservador/base/optimista con crecimiento de ingresos y gastos.
   El ingreso de cada mes sale de tus recurrentes, igual que el calendario (sin la prima); si no
   hay regla del sueldo, usa tu promedio de 3 meses. El gasto siempre es ese promedio.
@@ -91,14 +92,15 @@ marrón, naranja quemado, dorado y verde oliva, con titulares condensados y sell
 
 ## Requisitos
 
-- Node.js 26 o superior (usa `node:sqlite`, sin dependencias nativas).
+- Node.js 24 o superior (usa `node:sqlite`, sin dependencias nativas).
 - pnpm.
 
 ## Puesta en marcha
 
 ```bash
 pnpm install
-pnpm dev            # http://localhost:3000 (escucha en 0.0.0.0)
+pnpm dev            # http://localhost:3000 (solo este equipo)
+pnpm dev:lan        # lo mismo, pero escucha en 0.0.0.0 (celular en la misma WiFi)
 ```
 
 O con el script de control (recomendado):
@@ -144,10 +146,11 @@ El puerto se puede cambiar con `FINANZAS_PORT=3001 ./finanzas.sh start`.
 
 | Comando | Qué hace |
 | --- | --- |
-| `pnpm dev` | Servidor de desarrollo en `0.0.0.0:3000` |
+| `pnpm dev` | Servidor de desarrollo en `localhost:3000` |
+| `pnpm dev:lan` | Servidor de desarrollo en `0.0.0.0:3000`, para entrar desde la red local |
 | `pnpm build` / `pnpm start` | Build y arranque de producción |
 | `pnpm typecheck` | Revisión de tipos |
-| `pnpm test` | Pruebas del motor de riesgo del plan (`src/lib/finance/wishlist.test.ts`) |
+| `pnpm test` | Todas las pruebas (`src/**/*.test.ts`): cálculos, acciones, consultas y migraciones sobre una base temporal |
 | `pnpm seed` | Carga datos de ejemplo |
 | `pnpm reset` | Borra todos los datos |
 | `pnpm bot` | Bot de Telegram (long polling) |
@@ -171,6 +174,13 @@ En **Impuestos** encuentras:
 
 - Si estás obligado a declarar según los tres topes del art. 592 ET: **1.400 UVT** de
   ingresos brutos, **4.500 UVT** de patrimonio bruto y **1.400 UVT** de compras/consumos.
+- La misma cuenta en el **dashboard**: la tarjeta de renta usa la misma fórmula y los mismos
+  tres topes (`taxInputsFromSettings`, `src/lib/finance/tax-inputs.ts`) y dice cuál superas.
+- Si no configuraste el sueldo bruto, se usa como aproximación tu **ingreso promedio de los
+  últimos 3 meses** (o, sin historial, el neto de Ajustes), con un aviso de que el impuesto
+  puede quedar subestimado. Antes `/impuestos` usaba solo el neto.
+- La prima ya está incluida en el ingreso bruto; las cesantías no se suman (son exentas hasta
+  350 UVT de ingreso mensual promedio).
 - Una estimación del impuesto de renta con la tabla del art. 241 ET, la renta exenta del
   25 % (tope 790 UVT) y las deducciones, con el límite conjunto del art. 336 ET (40 % del
   ingreso neto y 1.340 UVT).
@@ -295,6 +305,14 @@ La tarjeta del dashboard muestra el gasto del bolsillo y, debajo, `+ $X con tarj
 deuda)`, para que los dos números se puedan sumar y reconciliar. La regla vive en
 `POCKET_EXPENSES_SQL` (`src/lib/queries.ts`) y la usan los tres cálculos que dependen de ella:
 `getMonthSummary`, `getCashflow` y `getMonthlyAverages`.
+
+Qué movimientos cuentan, en el resumen, el donut y los presupuestos por igual
+(`COUNTED_SPENDING_SQL`):
+
+- El **ámbito** (`personal` / `family`) es solo una etiqueta: un gasto familiar cuenta en los tres,
+  porque la plata salió igual. Antes el resumen lo contaba y el donut y los presupuestos no.
+- Los abonos de partes de una deuda (`origin = 'share'`) no cuentan: ya están en la cuota.
+- Limitación: el desembolso de un préstamo registrado como gasto sí cuenta.
 
 El **promedio mensual** divide por la ventana (3 meses), no por los meses que tienen movimientos —
 si solo un mes de tres tuviera datos, ese mes anomalísimo pasaría por "tu promedio"— con la
@@ -436,6 +454,9 @@ Dos modos de pagar un corte:
 | **Mi parte** | tu fracción de cada cuota | solo tu plata; la parte ajena sigue debiéndose y sigue apareciendo |
 | **Todo el corte** | la fila entera (100 %) | adelanta la parte ajena: baja la tarjeta pero la persona te la sigue debiendo; no crea abonos de la persona |
 
+Si el total supera el saldo de la cuenta origen, el diálogo avisa en cuánto quedaría (para tu
+parte o para todo el corte), pero deja pagar: la app permite sobregiros en otros flujos.
+
 Una deuda 100 % ajena nunca entra: de ahí no sale plata tuya. El movimiento lleva
 `transactions.payment_batch_id`. "Deshacer" borra el lote y la cascada se lleva marcas y
 movimiento; la deuda no se toca. Los abonos viejos creados por este modo llevan
@@ -568,8 +589,10 @@ y opcionalmente `date`, `description`, `categoryId`, `categoryName`, `accountId`
 `toAccountId` o `familyMemberId` que no existe (o una cuenta archivada), responde **400** con
 `{ error }` y no guarda nada; antes el movimiento caía en la cuenta por defecto sin avisar.
 
-Los enlaces de exportación y backup dentro de la app incluyen `?token=...` para que el
-navegador pueda descargarlos directamente.
+Las descargas de **Ajustes** (export JSON, CSV y la base SQLite) piden el archivo con la cabecera
+`Authorization`, así que el token no queda en la URL ni en el historial del navegador. La API
+sigue aceptando `?token=` para uso externo (curl, scripts), con ese riesgo: queda en el historial
+y en los logs. El token se compara en tiempo constante.
 
 ### Un solo constructor de eventos
 
@@ -618,7 +641,8 @@ a un chat ajeno ("Este bot es privado"); antes repetía la respuesta sin parar.
 
 ## Acceso desde el celular
 
-El servidor escucha en `0.0.0.0`, así que cualquier equipo de la misma WiFi puede abrir la app:
+Con `./finanzas.sh start` (o `pnpm dev:lan`) el servidor escucha en `0.0.0.0`, así que cualquier
+equipo de la misma WiFi puede abrir la app. `pnpm dev` solo escucha en `localhost`:
 
 1. En la PC: `./finanzas.sh start` (o `status` para ver la IP).
 2. En el celular (misma WiFi): abre `http://IP_DE_LA_PC:3000`.

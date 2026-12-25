@@ -17,7 +17,6 @@ import type {
 } from "@/lib/types";
 import {
   buildSchedule,
-  standardPayment,
   type AmortizationInput,
   type AmortizationResult,
 } from "@/lib/finance/amortization";
@@ -97,11 +96,6 @@ export function getSetting(key: string, fallback = ""): string {
   return row?.value ?? fallback;
 }
 
-export function getNumberSetting(key: string, fallback = 0): number {
-  const value = Number(getSetting(key, String(fallback)));
-  return Number.isFinite(value) ? value : fallback;
-}
-
 export function setSetting(key: string, value: string) {
   db.prepare(
     "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -119,6 +113,14 @@ export function setSetting(key: string, value: string) {
  * Requieren el alias `t` de transactions y el JOIN de cuenta.
  */
 const ACCOUNT_JOIN_SQL = `LEFT JOIN accounts ga ON ga.id = t.account_id`;
+/**
+ * Qué movimientos cuentan como gasto del mes, en el resumen, el donut y los
+ * presupuestos. El ámbito (`personal` / `family`) es solo una etiqueta: la plata
+ * salió igual, así que no filtra. Los abonos de partes (`origin = 'share'`) no
+ * cuentan: ya están en la cuota de la deuda. Limitación: el desembolso de un
+ * préstamo registrado como gasto sí cuenta.
+ */
+const COUNTED_SPENDING_SQL = `t.counted = 1 AND t.origin != 'share'`;
 const POCKET_EXPENSES_SQL = `COALESCE(SUM(CASE
         WHEN t.type = 'expense'
              AND (ga.type IS NULL OR ga.type NOT IN ('credit_card','loan'))
@@ -164,22 +166,10 @@ export function getAccounts(includeArchived = false): Account[] {
   );
 }
 
-export function getAccount(id: number): Account | undefined {
-  return one<Account>(`${ACCOUNT_BALANCE_SQL} WHERE a.id = ?`, [id]);
-}
-
 export function getLiquidBalance(): number {
   const row = one<{ total: number }>(
     `SELECT COALESCE(SUM(balance), 0) AS total FROM (${ACCOUNT_BALANCE_SQL}
       WHERE a.archived = 0 AND a.type IN ('cash','bank','savings'))`,
-  );
-  return Number(row?.total ?? 0);
-}
-
-export function getTotalDebtFromAccounts(): number {
-  const row = one<{ total: number }>(
-    `SELECT COALESCE(SUM(-balance), 0) AS total FROM (${ACCOUNT_BALANCE_SQL}
-      WHERE a.archived = 0 AND a.type IN ('credit_card','loan') AND balance < 0)`,
   );
   return Number(row?.total ?? 0);
 }
@@ -212,10 +202,6 @@ export function getCategories(kind?: "income" | "expense", includeArchived = fal
     "SELECT * FROM categories WHERE (? = 1 OR archived = 0) ORDER BY kind DESC, name",
     [includeArchived ? 1 : 0],
   );
-}
-
-export function getCategory(id: number): Category | undefined {
-  return one<Category>("SELECT * FROM categories WHERE id = ?", [id]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -370,7 +356,7 @@ export function getMonthSummary(month: string): MonthSummary {
        COALESCE(SUM(CASE WHEN t.scope = 'family' AND t.type = 'expense' THEN t.amount ELSE 0 END), 0) AS family_out
      FROM transactions t
      ${ACCOUNT_JOIN_SQL}
-     WHERE t.date BETWEEN ? AND ? AND t.counted = 1 AND t.origin != 'share'`,
+     WHERE t.date BETWEEN ? AND ? AND ${COUNTED_SPENDING_SQL}`,
     [start, end],
   );
 
@@ -465,7 +451,7 @@ export type CategorySpending = {
   share: number;
 };
 
-export function getCategorySpending(month: string, scope: "personal" | "family" = "personal"): CategorySpending[] {
+export function getCategorySpending(month: string): CategorySpending[] {
   const { start, end } = monthRange(month);
   const rows = all<{ id: number; name: string; color: string; icon: string; spent: number }>(
     `SELECT COALESCE(c.id, 0) AS id,
@@ -474,11 +460,10 @@ export function getCategorySpending(month: string, scope: "personal" | "family" 
             COALESCE(c.icon, 'CircleEllipsis') AS icon, SUM(t.amount) AS spent
      FROM transactions t
      LEFT JOIN categories c ON c.id = t.category_id
-     WHERE t.type = 'expense' AND t.date BETWEEN ? AND ? AND t.scope = ?
-       AND t.counted = 1
+     WHERE t.type = 'expense' AND t.date BETWEEN ? AND ? AND ${COUNTED_SPENDING_SQL}
      GROUP BY COALESCE(c.id, 0)
      ORDER BY spent DESC`,
-    [start, end, scope],
+    [start, end],
   );
   const total = rows.reduce((sum, row) => sum + Number(row.spent), 0);
   return rows.map((row) => ({
@@ -575,7 +560,7 @@ export function getBudgets(month: string): Budget[] {
             COALESCE((
               SELECT SUM(t.amount) FROM transactions t
               WHERE t.type = 'expense' AND t.category_id = b.category_id
-                AND t.scope = 'personal' AND t.date BETWEEN ? AND ? AND t.counted = 1
+                AND t.date BETWEEN ? AND ? AND ${COUNTED_SPENDING_SQL}
             ), 0) AS spent
      FROM budgets b
      JOIN categories c ON c.id = b.category_id
@@ -810,8 +795,6 @@ export type DebtOverview = {
     accountName: string;
     debtNames: string[];
   }>;
-  /** Lotes de "pagar este corte" (badge de pagado y deshacer). */
-  paidBatches: Array<{ id: number; dueDate: string; amount: number }>;
   /** Historial de pagos: los tuyos (marcas) y los de cada persona (abonos). */
   paidHistory: PaidHistoryRow[];
   /**
@@ -1241,9 +1224,6 @@ export function getDebtOverview(asOf = todayISO()): DebtOverview {
     mixedLinks,
     unmodeled,
     overSubscribed,
-    paidBatches: all<{ id: number; due_date: string; amount: number }>(
-      "SELECT id, due_date, amount FROM debt_payment_batches ORDER BY due_date DESC",
-    ).map((row) => ({ id: row.id, dueDate: row.due_date, amount: row.amount })),
     paidHistory: buildPaidHistory(items, allShares, asOf),
   };
 }
@@ -1340,7 +1320,6 @@ export function getDebtSummary(asOf = todayISO()): {
   totalInterest: number;
   nextPayoff: string | null;
   items: DebtWithMetrics[];
-  monthlyIncomeCoverage: number;
   overview: DebtOverview;
 } {
   const overview = getDebtOverview(asOf);
@@ -1351,7 +1330,6 @@ export function getDebtSummary(asOf = todayISO()): {
     totalInterest: overview.totalInterest,
     nextPayoff: overview.nextPayoff,
     items: overview.items,
-    monthlyIncomeCoverage: 0,
     overview,
   };
 }
@@ -1822,12 +1800,24 @@ export type PlanningContext = {
   plannedCount: number;
 };
 
-export function getPlanningContext(): PlanningContext {
+type PlanningBase = {
+  settings: Settings;
+  debt: ReturnType<typeof getDebtSummary>;
+  sources: ReturnType<typeof calendarSources>;
+};
+
+/** Deudas y fuentes del calendario: lo caro de calcular, una vez por request. */
+function planningBase(): PlanningBase {
   const settings = getSettings();
+  const debt = getDebtSummary();
+  return { settings, debt, sources: calendarSources(settings, debt.items) };
+}
+
+/** `base` evita recalcular deudas y fuentes cuando quien llama ya las tiene. */
+export function getPlanningContext(base: PlanningBase = planningBase()): PlanningContext {
+  const { settings, debt, sources } = base;
   const today = todayISO();
   const liquid = getLiquidBalance();
-  const debt = getDebtSummary();
-  const sources = calendarSources(settings, debt.items);
   const { monthlyExpenses, salaryDay, salaryDay2 } = sources;
   const monthlyIncomeByMonth = incomeByMonth(sources, today);
   const monthlyIncome = monthlyIncomeByMonth?.[0] ?? sources.monthlyIncome;
@@ -1893,10 +1883,10 @@ export function getPlanningContext(): PlanningContext {
 }
 
 export function getCalendarData(month: string) {
-  const planning = getPlanningContext();
+  const base = planningBase();
+  const { sources } = base;
+  const planning = getPlanningContext(base);
   const { start, end } = monthRange(month);
-  const debt = getDebtSummary();
-  const sources = calendarSources(getSettings(), debt.items);
 
   const plan = { wishlist: getWishlistItems("planned"), cards: cardLikes() };
   const events = eventsFor(sources, { from: start, to: end, plan });
@@ -1923,9 +1913,8 @@ export function getCalendarData(month: string) {
   };
 }
 
-export function getUpcomingEvents(days = 35) {
+export function getUpcomingEvents(days = 35, sources = planningBase().sources) {
   const today = todayISO();
-  const sources = calendarSources(getSettings(), getDebtSummary().items);
   return eventsFor(sources, {
     from: isoAddDays(today, 1),
     to: isoAddDays(today, days),
@@ -1950,13 +1939,14 @@ export function getDashboardData(month: string) {
   const categories = getCategorySpending(month);
   const budgets = getBudgets(month);
   const budgetTotals = getBudgetTotals(month);
-  const debt = getDebtSummary();
+  // Deudas y fuentes una sola vez: las comparten el plan y los próximos eventos.
+  const base = planningBase();
+  const { debt, settings } = base;
   const family = getFamilySummary();
   const upcoming = getUpcomingRecurring(month);
   const averages = getMonthlyAverages(3);
-  const settings = getSettings();
-  const planning = getPlanningContext();
-  const upcomingEvents = getUpcomingEvents(35);
+  const planning = getPlanningContext(base);
+  const upcomingEvents = getUpcomingEvents(35, base.sources);
   const wishlist = getWishlistItems("planned");
 
   return {

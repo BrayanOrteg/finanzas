@@ -1,5 +1,6 @@
 "use client";
 
+import { useId } from "react";
 import {
   Area,
   AreaChart,
@@ -13,6 +14,7 @@ import type { PayoffTimelineRow } from "@/lib/finance/payoff";
 import { formatMoney } from "@/lib/finance/money";
 
 export function PayoffChart({ data }: { data: PayoffTimelineRow[] }) {
+  const gradientId = `payoff-${useId().replace(/:/g, "")}`;
   const chartData = data.map((row) => ({ ...row, label: `M${row.month}` }));
 
   return (
@@ -20,7 +22,7 @@ export function PayoffChart({ data }: { data: PayoffTimelineRow[] }) {
       <ResponsiveContainer width="100%" height="100%">
         <AreaChart data={chartData} margin={{ top: 8, right: 6, left: 0, bottom: 0 }}>
           <defs>
-            <linearGradient id="payoffGradient" x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#c1272d" stopOpacity={0.3} />
               <stop offset="100%" stopColor="#c1272d" stopOpacity={0} />
             </linearGradient>
@@ -64,7 +66,7 @@ export function PayoffChart({ data }: { data: PayoffTimelineRow[] }) {
             name="Saldo"
             stroke="#c1272d"
             strokeWidth={2}
-            fill="url(#payoffGradient)"
+            fill={`url(#${gradientId})`}
           />
         </AreaChart>
       </ResponsiveContainer>

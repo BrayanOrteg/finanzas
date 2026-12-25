@@ -14,6 +14,33 @@ type GlobalWithDb = typeof globalThis & {
 
 const globalWithDb = globalThis as GlobalWithDb;
 
+/** ¿El error es otro proceso con la base tomada? */
+export function isBusyError(error: unknown): boolean {
+  return error instanceof Error && /database is locked|SQLITE_BUSY/i.test(error.message);
+}
+
+/** Espera sin async: abrir la base es síncrono porque `db` se exporta ya lista. */
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Corre `step` y, si otro proceso tiene la base tomada, lo reintenta unas veces.
+ * `busy_timeout` cubre casi todo, pero SQLite devuelve BUSY sin esperar en
+ * algunos casos (p. ej. al pasar a WAL o recuperar el índice del WAL), y en
+ * `pnpm build` 15 procesos abren la base a la vez.
+ */
+export function withBusyRetry<T>(step: () => T, attempts = 6, waitMs = 250): T {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return step();
+    } catch (error) {
+      if (!isBusyError(error) || attempt >= attempts) throw error;
+      sleepSync(waitMs * attempt);
+    }
+  }
+}
+
 function createConnection(): DatabaseSync {
   fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
   const database = new DatabaseSync(DB_PATH);
@@ -21,10 +48,11 @@ function createConnection(): DatabaseSync {
   // se ejecuta dentro de una. busy_timeout va primero: pasar una base a WAL
   // necesita un lock, y en `pnpm build` 15 procesos la abren a la vez.
   database.exec("PRAGMA busy_timeout = 5000;");
-  database.exec("PRAGMA journal_mode = WAL;");
+  withBusyRetry(() => database.exec("PRAGMA journal_mode = WAL;"));
   database.exec("PRAGMA foreign_keys = ON;");
   database.exec("PRAGMA synchronous = NORMAL;");
-  initDatabase(database);
+  // initDatabase deshace todo si falla, así que reintentarla es seguro.
+  withBusyRetry(() => initDatabase(database));
   return database;
 }
 

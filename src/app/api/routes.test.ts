@@ -63,3 +63,42 @@ test("con ids válidos se guarda en la cuenta pedida", async () => {
     { account_id: other, family_member_id: member },
   );
 });
+
+test("M-auth: cabecera y ?token= validan con timing-safe (longitud y contenido)", async () => {
+  const token = getSetting("api_token");
+  assert.ok(token.length > 0);
+
+  const get = (url: string, headers: Record<string, string> = {}) =>
+    exportRoute.GET(new Request(url, { headers }));
+
+  // Token correcto en cabecera → autorizado.
+  assert.equal(
+    (await get("http://localhost/api/export", { authorization: `Bearer ${token}` })).status,
+    200,
+  );
+
+  // Distinta longitud y misma longitud pero distinto → 401, en cabecera y en query.
+  const wrongLength = token + "x";
+  const wrongSame = (token[0] === "0" ? "1" : "0") + token.slice(1);
+  assert.equal(wrongSame.length, token.length);
+  assert.notEqual(wrongSame, token);
+
+  for (const bad of [wrongLength, wrongSame]) {
+    assert.equal(
+      (await get("http://localhost/api/export", { authorization: `Bearer ${bad}` })).status,
+      401,
+      `cabecera (len ${bad.length})`,
+    );
+    assert.equal(
+      (await get(`http://localhost/api/export?token=${bad}`)).status,
+      401,
+      `query (len ${bad.length})`,
+    );
+  }
+
+  // El query con token correcto sigue pasando (uso externo).
+  assert.equal(
+    (await get(`http://localhost/api/export?token=${token}`)).status,
+    200,
+  );
+});

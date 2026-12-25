@@ -56,6 +56,7 @@ export function PayDueDateDialog({
   const [accountId, setAccountId] = useState<number | "">(
     liquid.find((account) => account.balance >= mineTotal)?.id ?? liquid[0]?.id ?? "",
   );
+  const selectedAccount = liquid.find((account) => account.id === accountId);
   const destinations = [...new Set(rows.map((row) => row.dest).filter(Boolean))];
 
   function submit(mode: "mine" | "all") {
@@ -139,6 +140,20 @@ export function PayDueDateDialog({
                 </option>
               ))}
             </Select>
+            {/* Solo avisa: la app permite sobregiros en otros flujos. */}
+            {selectedAccount && selectedAccount.type !== "credit_card" ? (
+              mineTotal > selectedAccount.balance ? (
+                <p className="text-[11px] text-warning">
+                  Tu parte deja la cuenta en {formatMoney(selectedAccount.balance - mineTotal)}.
+                  Puedes pagar igual.
+                </p>
+              ) : hasOthers && allTotal > selectedAccount.balance ? (
+                <p className="text-[11px] text-warning">
+                  Pagar todo deja la cuenta en {formatMoney(selectedAccount.balance - allTotal)}.
+                  Puedes pagar igual.
+                </p>
+              ) : null
+            ) : null}
           </Field>
           <p className="-mt-2 text-[10px] leading-relaxed text-muted-foreground">
             {destinations.length === 1

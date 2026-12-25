@@ -5,7 +5,8 @@ import { setToday } from "@/test/clock";
 import { makeAccount, makeRule, setSettings } from "@/test/factories";
 
 const { db } = await import("@/lib/db");
-const { getCalendarData, getPlanningContext, getUpcomingEvents } = await import("@/lib/queries");
+const { getBudgets, getCalendarData, getCategorySpending, getMonthSummary, getPlanningContext, getUpcomingEvents } =
+  await import("@/lib/queries");
 
 const INCOME = 500_000_000;
 let account: number;
@@ -84,4 +85,21 @@ test("el mes en curso cuenta el sueldo que ya se registró", () => {
   const { monthlyIncomeByMonth } = getPlanningContext();
   assert.equal(monthlyIncomeByMonth?.length, 24);
   assert.deepEqual(monthlyIncomeByMonth?.slice(0, 3), [INCOME, INCOME, INCOME]);
+});
+
+test("B-9: el ámbito familiar cuenta igual en el resumen, el donut y los presupuestos", () => {
+  const category = (db.prepare("SELECT id FROM categories WHERE kind = 'expense' ORDER BY id LIMIT 1").get() as { id: number }).id;
+  db.prepare("INSERT INTO budgets (category_id, month, amount) VALUES (?, '2026-12', 100000000)").run(category);
+  const spend = (amount: number, scope: string, origin = "app") =>
+    db.prepare(
+      `INSERT INTO transactions (date, type, amount, account_id, category_id, scope, origin)
+       VALUES ('2026-12-10', 'expense', ?, ?, ?, ?, ?)`,
+    ).run(amount, account, category, scope, origin);
+  spend(1_000_000, "personal");
+  spend(2_000_000, "family");
+  spend(4_000_000, "personal", "share");
+
+  assert.equal(getMonthSummary("2026-12").expenses, 3_000_000);
+  assert.equal(getCategorySpending("2026-12").reduce((sum, row) => sum + row.spent, 0), 3_000_000);
+  assert.equal(getBudgets("2026-12").find((budget) => budget.category_id === category)?.spent, 3_000_000);
 });

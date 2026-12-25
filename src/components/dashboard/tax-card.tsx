@@ -5,25 +5,33 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
+import type { DeclarationStatus, ThresholdKind } from "@/lib/finance/tax";
+
+const TOPE_LABEL: Record<ThresholdKind, string> = {
+  income: "ingresos",
+  assets: "patrimonio",
+  consumption: "consumos",
+};
 
 export function TaxCard({
   configured,
   annualIncome,
-  incomeUvt,
-  thresholdUvt,
+  status,
   estimatedTax,
-  mustDeclare,
-  nearLimit,
 }: {
   configured: boolean;
   annualIncome: number;
-  incomeUvt: number;
-  thresholdUvt: number;
+  /** Los tres topes del art. 592, igual que en /impuestos. */
+  status: DeclarationStatus;
   estimatedTax: number;
-  mustDeclare: boolean;
-  nearLimit: boolean;
 }) {
-  const ratio = thresholdUvt > 0 ? (incomeUvt / thresholdUvt) * 100 : 0;
+  const { mustDeclare, nearLimit } = status;
+  // La barra muestra el tope más cercano (o el más superado).
+  const closest = status.checks.reduce((top, check) =>
+    check.ratioPct > top.ratioPct ? check : top,
+  );
+  const ratio = closest.ratioPct;
+  const exceededLabels = status.exceeded.map((check) => TOPE_LABEL[check.kind]);
   const tone = mustDeclare ? "negative" : nearLimit ? "warning" : "positive";
   const label = mustDeclare ? "Debes declarar" : nearLimit ? "Cerca del tope" : "No obligado";
 
@@ -41,8 +49,10 @@ export function TaxCard({
           {configured ? (
             <>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                {formatMoney(annualIncome)} al año · {formatNumber(incomeUvt, 0)} de{" "}
-                {formatNumber(thresholdUvt, 0)} UVT ({formatPercent(ratio, 0)})
+                {formatMoney(annualIncome)} al año ·{" "}
+                {exceededLabels.length > 0
+                  ? `Superas el tope de ${exceededLabels.join(", ")}`
+                  : `Tope más cercano: ${TOPE_LABEL[closest.kind]}, ${formatNumber(closest.amountUvt, 0)} de ${formatNumber(closest.thresholdUvt, 0)} UVT (${formatPercent(ratio, 0)})`}
               </p>
               <Progress
                 className="mt-2 max-w-64"

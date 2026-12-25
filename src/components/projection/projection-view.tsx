@@ -34,7 +34,6 @@ export function ProjectionView({
   familyNet,
   debts,
   staticDebt = 0,
-  thirdPartyDebt = 0,
 }: {
   defaultIncome: number;
   /** Ingreso programado mes a mes (con pausas); null = no hay regla del sueldo. */
@@ -44,7 +43,6 @@ export function ProjectionView({
   familyNet: number;
   debts: PayoffDebtInput[];
   staticDebt?: number;
-  thirdPartyDebt?: number;
 }) {
   const [horizon, setHorizon] = useState("12");
   const [income, setIncome] = useState(centsToInput(defaultIncome));
@@ -70,9 +68,8 @@ export function ProjectionView({
       extraDebtPayment: Math.max(0, parseAmountToCents(extraDebt) ?? 0),
       debts,
       staticDebt,
-      thirdPartyDebt,
     }),
-    [horizon, income, scheduledIncome, expenses, incomeGrowth, expenseGrowth, extraDebt, defaultLiquid, familyNet, debts, staticDebt, thirdPartyDebt],
+    [horizon, income, scheduledIncome, expenses, incomeGrowth, expenseGrowth, extraDebt, defaultLiquid, familyNet, debts, staticDebt],
   );
 
   const rows = useMemo(() => buildProjection(input), [input]);
@@ -80,8 +77,7 @@ export function ProjectionView({
   const totalSavings = rows.reduce((sum, row) => sum + row.savings, 0);
   const initialDebt =
     debts.reduce((sum, debt) => sum + debt.balance, 0) +
-    staticDebt -
-    thirdPartyDebt;
+    staticDebt;
   const finalDebt = last?.debtBalance ?? 0;
 
   function applyPreset(key: (typeof PRESETS)[number]["key"]) {

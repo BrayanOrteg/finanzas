@@ -22,8 +22,6 @@ export type ProjectionInput = {
    * todavía no tiene cuotas detalladas: se mantiene fijo en la trayectoria.
    */
   staticDebt?: number;
-  /** Parte de la deuda que le corresponde a otras personas (no es tuya). */
-  thirdPartyDebt?: number;
 };
 
 export type ProjectionRow = {
@@ -91,8 +89,7 @@ export function buildProjection(input: ProjectionInput): ProjectionRow[] {
     const debtBalance = Math.max(
       0,
       (payoff.timeline[index]?.balance ?? 0) +
-        (input.staticDebt ?? 0) -
-        (input.thirdPartyDebt ?? 0),
+        (input.staticDebt ?? 0),
     );
 
     rows.push({
