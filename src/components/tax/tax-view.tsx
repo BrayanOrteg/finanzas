@@ -21,7 +21,7 @@ import {
   formatPercent,
   parseAmountToCents,
 } from "@/lib/finance/money";
-import { primaYearAmount } from "@/lib/finance/benefits";
+import { primaYearAmount, type PrimaReceipts } from "@/lib/finance/benefits";
 import { todayISO } from "@/lib/finance/dates";
 import {
   computeSalary,
@@ -35,8 +35,6 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Field, Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
-
-const BASE_YEAR = 2026;
 
 function moneyInput(value: string): number {
   return Math.max(0, parseAmountToCents(value) ?? 0);
@@ -82,12 +80,17 @@ export function TaxView({
   settings,
   accountAssets,
   annualExpenses,
+  primaReceipts,
 }: {
   settings: Settings;
   accountAssets: number;
   annualExpenses: number;
+  /** Semestres de prima ya recibidos: cuentan por lo que llegó. */
+  primaReceipts: PrimaReceipts;
 }) {
   const router = useRouter();
+  // El año gravable es el año en curso: la prima de abajo también lo usa.
+  const baseYear = Number(todayISO().slice(0, 4));
   const [pending, startTransition] = useTransition();
 
   const [uvt, setUvt] = useState(
@@ -140,10 +143,12 @@ export function TaxView({
   // La prima es un pago laboral del año en que se recibe, así que entra al ingreso
   // bruto de este cálculo (y se exime dentro del 25 % global del art. 206 num. 10).
   // Las cesantías NO entran: son renta exenta (art. 206 num. 4) a este nivel de ingreso.
-  const primaAnnual = primaYearAmount(Number(todayISO().slice(0, 4)), {
-    grossMonthly,
-    startDate: settings.job_start_date || null,
-  });
+  const primaAnnual = primaYearAmount(
+    baseYear,
+    { grossMonthly, startDate: settings.job_start_date || null },
+    undefined,
+    primaReceipts,
+  );
   const grossAnnual = (grossMonthly + auxiliaries) * 12 + primaAnnual + moneyInput(extraAnnual);
   const contributionsAnnual = (salary.health + salary.pension + salary.solidarity) * 12;
   const assets = accountAssets + moneyInput(otherAssets);
@@ -228,8 +233,8 @@ export function TaxView({
         <div className="flex items-start gap-2 text-xs text-muted-foreground">
           <Receipt className="mt-0.5 h-4 w-4 shrink-0 text-info" />
           <p>
-            Año gravable <span className="font-medium text-foreground">{BASE_YEAR}</span>{" "}
-            (declaración en {BASE_YEAR + 1}). UVT oficial:{" "}
+            Año gravable <span className="font-medium text-foreground">{baseYear}</span>{" "}
+            (declaración en {baseYear + 1}). UVT oficial:{" "}
             <span className="font-medium text-foreground">
               {formatMoney(TAX_RULES_2026.uvt)}
             </span>{" "}
@@ -595,7 +600,7 @@ export function TaxView({
               <div className="rounded-xl border border-warning/25 bg-warning/5 p-3 text-xs">
                 <p className="font-medium text-warning">
                   Llegarías al tope en {projection.years}{" "}
-                  {projection.years === 1 ? "año" : "años"} ({BASE_YEAR + projection.years})
+                  {projection.years === 1 ? "año" : "años"} ({baseYear + projection.years})
                 </p>
                 <p className="mt-1 text-muted-foreground">
                   Con un salario creciendo {formatPercent(Number(salaryGrowth) || 0, 1)} y
@@ -635,7 +640,7 @@ export function TaxView({
                             : "border-t border-border"
                         }
                       >
-                        <td className="px-2 py-1.5">{BASE_YEAR + row.year}</td>
+                        <td className="px-2 py-1.5">{baseYear + row.year}</td>
                         <td className="px-2 py-1.5 text-right">{formatMoney(row.amount)}</td>
                         <td className="px-2 py-1.5 text-right text-muted-foreground">
                           {formatMoney(row.threshold)}
@@ -656,7 +661,7 @@ export function TaxView({
       <p className="text-[10px] leading-relaxed text-muted-foreground">
         Esta herramienta es una estimación educativa y no reemplaza la asesoría de un
         contador ni la declaración oficial ante la DIAN. Los topes y la tabla se basan en
-        el Estatuto Tributario vigente para el año gravable {BASE_YEAR}; verifica siempre
+        el Estatuto Tributario vigente para el año gravable {baseYear}; verifica siempre
         los valores publicados por la DIAN.
       </p>
     </div>

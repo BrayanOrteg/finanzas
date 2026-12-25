@@ -7,6 +7,7 @@ import { Download, FileSpreadsheet, Upload } from "lucide-react";
 import { toast } from "sonner";
 import type { Account, Category } from "@/lib/types";
 import { importTransactions, type ImportRowInput } from "@/lib/actions/transactions";
+import { parseFlexibleDate } from "@/lib/finance/dates";
 import { formatMoney, parseAmountToCents } from "@/lib/finance/money";
 import { Button } from "@/components/ui/button";
 import {
@@ -82,50 +83,6 @@ function detectMapping(fields: string[]): Mapping {
     debit,
     credit,
   };
-}
-
-function pad(value: number): string {
-  return String(value).padStart(2, "0");
-}
-
-/**
- * Arma la fecha y comprueba que exista de verdad: un extracto con 2026-02-30 o
- * mes 13 no debe entrar como movimiento válido.
- */
-function isoOrNull(year: number, month: number, day: number): string | null {
-  const date = new Date(Date.UTC(year, month - 1, day));
-  if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day
-  ) {
-    return null;
-  }
-  return `${year}-${pad(month)}-${pad(day)}`;
-}
-
-function parseFlexibleDate(value: string): string | null {
-  const text = (value ?? "").trim();
-  if (!text) return null;
-
-  let match = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/.exec(text);
-  if (match) return isoOrNull(Number(match[1]), Number(match[2]), Number(match[3]));
-
-  match = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})/.exec(text);
-  if (match) {
-    let year = Number(match[3]);
-    if (year < 100) year += 2000;
-    const day = Number(match[1]);
-    const month = Number(match[2]);
-    const iso = isoOrNull(year, month, day);
-    if (iso) return iso;
-  }
-
-  const parsed = new Date(text);
-  if (!Number.isNaN(parsed.getTime())) {
-    return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}`;
-  }
-  return null;
 }
 
 export function CsvImportDialog({

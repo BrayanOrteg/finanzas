@@ -107,6 +107,16 @@ CREATE INDEX IF NOT EXISTS idx_transactions_scope ON transactions (scope);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_hash
   ON transactions (external_hash) WHERE external_hash IS NOT NULL;
 
+-- Prima ya recibida: el semestre queda ligado al movimiento real. Mientras
+-- exista, el calendario no la espera y los totales usan el monto del movimiento.
+-- Si se borra el movimiento, la prima vuelve a esperarse.
+CREATE TABLE IF NOT EXISTS prima_receipts (
+  year INTEGER NOT NULL,
+  half INTEGER NOT NULL CHECK (half IN (1, 2)),
+  transaction_id INTEGER NOT NULL UNIQUE REFERENCES transactions(id) ON DELETE CASCADE,
+  PRIMARY KEY (year, half)
+);
+
 CREATE TABLE IF NOT EXISTS budgets (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   month TEXT NOT NULL,

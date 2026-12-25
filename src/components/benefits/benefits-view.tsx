@@ -2,19 +2,137 @@
 
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { CalendarClock, Gift, Landmark, Save, TrendingUp } from "lucide-react";
+import { CalendarClock, Check, Gift, Landmark, Link2, Save, TrendingUp, X } from "lucide-react";
 import { toast } from "sonner";
 import { updateSettings } from "@/lib/actions/settings";
+import { linkPrimaReceipt, unlinkPrimaReceipt } from "@/lib/actions/benefits";
 import { formatMoney } from "@/lib/finance/money";
 import { formatDate, todayISO } from "@/lib/finance/dates";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, Input } from "@/components/ui/input";
+import { Field, Input, Select } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { StatCard } from "@/components/ui/stat-card";
 import type { getBenefits } from "@/lib/queries";
 
 type Benefits = ReturnType<typeof getBenefits>;
+type PrimaRow = Benefits["prima"][number];
+
+/** Un pago de prima: lo que se espera, o el movimiento con que llegó. */
+function PrimaPayment({
+  event,
+  candidates,
+}: {
+  event: PrimaRow;
+  candidates: Benefits["primaCandidates"];
+}) {
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+  const [linking, setLinking] = useState(false);
+  const [choice, setChoice] = useState(String(candidates[0]?.id ?? ""));
+  const semester = { year: event.year, half: event.half };
+
+  function run(action: () => Promise<{ ok: boolean; error?: string }>, done: string) {
+    startTransition(async () => {
+      const result = await action();
+      if (!result.ok) {
+        toast.error(result.error ?? "No se pudo guardar");
+        return;
+      }
+      toast.success(done);
+      setLinking(false);
+      router.refresh();
+    });
+  }
+
+  return (
+    <div className="flex flex-col gap-2 py-2.5 text-xs first:pt-0 last:pb-0">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="font-medium">
+            {formatDate(event.received?.date ?? event.date, "d MMM yyyy")}
+          </span>
+          <Badge tone="muted">{event.half === 1 ? "1er semestre" : "2º semestre"} {event.year}</Badge>
+          {event.received ? <Badge tone="positive">Recibida</Badge> : null}
+        </span>
+        <span className="flex items-center gap-2 text-muted-foreground">
+          {event.received ? (
+            <>
+              <span className="truncate text-[10px]">{event.received.description || "Ingreso"}</span>
+              <span className="tabular font-medium text-foreground">
+                {formatMoney(event.received.amount)}
+              </span>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-6 w-6"
+                aria-label="Desvincular"
+                title="Volver a esperarla (el movimiento no se borra)"
+                disabled={pending}
+                onClick={() => run(() => unlinkPrimaReceipt(semester), "La prima vuelve a esperarse")}
+              >
+                <X className="h-3 w-3" />
+              </Button>
+            </>
+          ) : (
+            <>
+              <span className="text-[10px]">{event.days} días</span>
+              <span className="tabular font-medium text-foreground">
+                {formatMoney(event.amount)}
+              </span>
+              {event.linkable && !linking ? (
+                <Button variant="outline" size="sm" className="h-6 px-2 text-[10px]" onClick={() => setLinking(true)}>
+                  <Link2 className="h-3 w-3" />
+                  Ya la recibí
+                </Button>
+              ) : null}
+            </>
+          )}
+        </span>
+      </div>
+      {linking ? (
+        candidates.length === 0 ? (
+          <p className="rounded-xl border border-border bg-background/40 px-3 py-2 text-[11px] text-muted-foreground">
+            Primero registra el ingreso en Movimientos y vuelve aquí para vincularlo.
+          </p>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-background/40 px-3 py-2">
+            <span className="text-[11px] text-muted-foreground">¿Con qué ingreso llegó?</span>
+            <Select
+              value={choice}
+              onChange={(e) => setChoice(e.target.value)}
+              className="h-7 min-w-0 flex-1 text-[11px]"
+            >
+              {candidates.map((movement) => (
+                <option key={movement.id} value={movement.id}>
+                  {formatDate(movement.date, "d MMM")} · {movement.description || "Ingreso"} ·{" "}
+                  {formatMoney(movement.amount)} · {movement.account_name}
+                </option>
+              ))}
+            </Select>
+            <Button
+              size="sm"
+              className="h-7"
+              disabled={pending || !choice}
+              onClick={() =>
+                run(
+                  () => linkPrimaReceipt({ ...semester, transactionId: Number(choice) }),
+                  "Prima vinculada: el calendario ya no la espera",
+                )
+              }
+            >
+              <Check className="h-3 w-3" />
+              Vincular
+            </Button>
+            <Button variant="ghost" size="sm" className="h-7" onClick={() => setLinking(false)}>
+              Cancelar
+            </Button>
+          </div>
+        )
+      ) : null}
+    </div>
+  );
+}
 
 export function BenefitsView({ benefits }: { benefits: Benefits }) {
   const router = useRouter();
@@ -89,7 +207,7 @@ export function BenefitsView({ benefits }: { benefits: Benefits }) {
               value={formatMoney(benefits.primaYear)}
               icon={Gift}
               accent="positive"
-              hint={<span>Los dos semestres del año, pagados en junio y diciembre</span>}
+              hint={<span>Los dos semestres del año; lo ya recibido, por lo que llegó</span>}
             />
             <StatCard
               label="Cesantías acumuladas"
@@ -110,35 +228,24 @@ export function BenefitsView({ benefits }: { benefits: Benefits }) {
             <CardHeader>
               <CardTitle>Prima de servicios</CardTitle>
               <p className="mt-1 text-xs text-muted-foreground">
-                Un mes de salario por año trabajado, pagado en dos partes. Estos pagos ya están en tu
-                calendario y en las proyecciones del plan de compras.
+                Un mes de salario por año trabajado, pagado en dos partes. Los que faltan están en tu
+                calendario y en las proyecciones del plan de compras. Cuando te llegue, vincúlala al
+                ingreso que registraste: deja de esperarse y cuenta por lo que llegó.
               </p>
             </CardHeader>
             <CardContent>
-              {benefits.upcoming.length === 0 ? (
+              {benefits.prima.length === 0 ? (
                 <p className="text-xs text-muted-foreground">
                   No hay pagos en los próximos 15 meses con esta fecha de ingreso.
                 </p>
               ) : (
                 <div className="flex flex-col divide-y divide-border/60">
-                  {benefits.upcoming.map((event) => (
-                    <div
-                      key={`${event.date}-${event.half}`}
-                      className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs first:pt-0 last:pb-0"
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <span className="font-medium">{formatDate(event.date, "d MMM yyyy")}</span>
-                        <Badge tone="muted">
-                          {event.half === 1 ? "1er semestre" : "2º semestre"}
-                        </Badge>
-                      </span>
-                      <span className="flex items-center gap-2 text-muted-foreground">
-                        <span className="text-[10px]">{event.days} días</span>
-                        <span className="tabular font-medium text-foreground">
-                          {formatMoney(event.amount)}
-                        </span>
-                      </span>
-                    </div>
+                  {benefits.prima.map((event) => (
+                    <PrimaPayment
+                      key={`${event.year}-${event.half}`}
+                      event={event}
+                      candidates={benefits.primaCandidates}
+                    />
                   ))}
                 </div>
               )}

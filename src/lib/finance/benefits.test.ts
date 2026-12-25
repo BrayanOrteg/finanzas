@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   cesantiasState,
   primaEventsInRange,
+  primaKey,
   primaSemesterAmount,
   primaYearAmount,
 } from "./benefits";
@@ -119,4 +120,13 @@ test("el día de pago 31 se ajusta a meses cortos", () => {
   const events = primaEventsInRange(input, "2026-01-01", "2026-12-31", 31);
   assert.equal(events[0].date, "2026-06-30", "junio tiene 30 días");
   assert.equal(events[1].date, "2026-12-31");
+});
+
+test("la prima ya recibida no se espera otra vez y cuenta por lo que llegó", () => {
+  const input = { grossMonthly: 600_000_000, startDate: "2026-10-01" };
+  const received = { [primaKey(2026, 2)]: 150_000_000 };
+  assert.equal(primaEventsInRange(input, "2026-12-01", "2026-12-31", 27)[0]?.amount, 153_333_333);
+  assert.deepEqual(primaEventsInRange(input, "2026-12-01", "2026-12-31", 27, received), []);
+  assert.equal(primaYearAmount(2026, input, undefined, received), 150_000_000);
+  assert.equal(primaEventsInRange(input, "2027-06-01", "2027-06-30", 27, received).length, 1, "el semestre que sigue sí");
 });

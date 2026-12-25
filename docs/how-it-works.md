@@ -26,7 +26,7 @@ una base de datos SQLite en `data/finanzas.db`, sin nube, sin cuentas y sin tele
   pago** (o de compra): suma tu sueldo, los pagos recurrentes y las cuotas de deuda hasta
   esa fecha y resta la cuota de esta compra.
 - **Movimientos**: registro manual, importación CSV (con mapeo de columnas, vista previa y
-  deduplicación), filtros, edición, borrado y movimientos recurrentes. Cada recurrente se
+  deduplicación; un año de dos dígitos se lee 19xx desde el 70 y 20xx antes: "31/12/99" es 1999), filtros, edición, borrado y movimientos recurrentes. Cada recurrente se
   puede marcar como **pagado este mes** para que no se cuente en el calendario, la proyección
   ni en "aplicar pendientes".
   Un gasto recurrente también puede ser un **apartado** ("Solo apartar la plata, no
@@ -194,9 +194,17 @@ La app trabaja con fechas reales, no solo con promedios:
   reactivarlo sigue en la próxima fecha: lo que venció durante la pausa no se registra.
 - **Fechas de las cuotas**: en una **tarjeta**, la primera cuota sale del ciclo real
   (compra → corte → pago): una compra del 31 de octubre con corte el 14 y pago el 4 se paga el
-  **4 de diciembre**. El diálogo muestra el ciclo calculado y las siguientes cuotas caen el
-  mismo día de cada mes. En deudas que no son tarjeta usas el **día de pago** (si lo dejas
-  vacío, se usa el día de la fecha de inicio). El calendario usa esas mismas fechas.
+  **4 de diciembre**. El diálogo muestra el ciclo calculado. En deudas que no son tarjeta usas
+  el **día de pago** (si lo dejas vacío, se usa el día de la fecha de inicio).
+  - Desde la segunda cuota todas caen en el **día de pago** (el de la tarjeta, o el que
+    escribiste), recortado al último día si el mes es corto. Con pago el 31: 28-feb, 31-mar,
+    30-abr. Si pones a mano la primera cuota otro día, solo esa cambia: las demás siguen en el
+    día de pago.
+  - Calendario, "Pagos por fecha", la tabla de amortización y el formulario usan el mismo
+    cronograma (`scheduleInputFor` en `finance/card.ts`).
+  - Antes, desde la segunda cuota se repetía el día de la primera (un 28 de febrero dejaba todo
+    en 28). Al arrancar, la app movió una sola vez a la fecha nueva las cuotas marcadas como
+    pagadas y los abonos ligados a una cuota (`migrations/payment-dates.ts`).
 - **Tarjetas de crédito**: en Ajustes → Cuentas cada tarjeta guarda **fecha de corte**,
   **fecha límite de pago** y **cupo**. Al evaluar una compra con tarjeta, la app arma el
   ciclo real: la compra entra en el primer corte posterior a la fecha de compra y el pago
@@ -285,6 +293,10 @@ que te toca por ley, proporcional al tiempo trabajado:
   *Un semestre empezado después del pago de junio no se pierde: roda al siguiente pago (junio →
   diciembre, diciembre → junio del año que sigue), porque nadie puede pagarte un semestre antes de
   que entraras.*
+  **Cuando te llega**, la registras como ingreso y en Prestaciones pulsas **"Ya la recibí"** para
+  vincularla a ese movimiento (`prima_receipts`). Desde ahí ese semestre deja de esperarse en el
+  calendario y en la proyección, y Prestaciones, Impuestos y el dashboard usan **lo que llegó** en
+  vez del cálculo. Si borras el movimiento, o la desvinculas, la prima vuelve a esperarse.
 - **Cesantías** — un mes por año, acumulado día a día y consignado hasta el **28 de febrero** del
   año siguiente. Se muestran **solo en esta página**: **no** suman a tu liquidez, **no** tocan el
   saldo de ninguna cuenta y **no** aparecen en el calendario, porque están en el fondo y no son

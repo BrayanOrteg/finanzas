@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { CalendarClock, Table2 } from "lucide-react";
-import type { Debt } from "@/lib/types";
+import type { DebtWithMetrics } from "@/lib/queries";
 import { buildSchedule } from "@/lib/finance/amortization";
 import { formatDate, humanMonthDiff } from "@/lib/finance/dates";
 import { centsToInput, formatMoney, parseAmountToCents } from "@/lib/finance/money";
@@ -30,25 +30,20 @@ export function AmortizationDialog({
   debt,
   trigger,
 }: {
-  debt: Debt;
+  debt: DebtWithMetrics;
   trigger?: React.ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [extra, setExtra] = useState(centsToInput(debt.extra_payment));
   const [showAll, setShowAll] = useState(false);
 
-  const schedule = useMemo(
-    () =>
-      buildSchedule({
-        principal: debt.principal,
-        annualRateEa: debt.annual_rate_ea,
-        termMonths: debt.term_months,
-        monthlyPayment: debt.monthly_payment,
-        extraPayment: parseAmountToCents(extra) ?? 0,
-        startDate: debt.start_date,
-      }),
-    [debt, extra],
-  );
+  // El mismo cronograma de "Pagos por fecha" y del calendario; solo se recalcula
+  // si pruebas otro abono extra.
+  const schedule = useMemo(() => {
+    const extraPayment = parseAmountToCents(extra) ?? 0;
+    if (extraPayment === debt.extra_payment) return debt.schedule;
+    return buildSchedule({ ...debt.scheduleInput, extraPayment });
+  }, [debt, extra]);
 
   const rows = showAll ? schedule.rows : schedule.rows.slice(0, 18);
 

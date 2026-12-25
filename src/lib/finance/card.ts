@@ -1,4 +1,5 @@
-import { buildSchedule } from "@/lib/finance/amortization";
+import { buildSchedule, type AmortizationInput } from "@/lib/finance/amortization";
+import type { Debt } from "@/lib/types";
 import { addMonthsToKey, clampDayOfMonth } from "@/lib/finance/dates";
 
 export type CardScheduleRow = {
@@ -28,6 +29,48 @@ export function paymentDateForStatement(statementDate: string, paymentDay: numbe
   const candidate = clampDayOfMonth(`${month}-01`, paymentDay);
   if (candidate > statementDate) return candidate;
   return clampDayOfMonth(`${addMonthsToKey(month, 1)}-01`, paymentDay);
+}
+
+/** Corte y pago de la tarjeta donde vive una deuda. */
+export type CardCycle = { statementDay: number | null; paymentDay: number | null };
+
+/**
+ * Entrada del cronograma de una deuda guardada. La usan las métricas, la tabla
+ * de amortización, el formulario y la migración de fechas, para que todos vean
+ * las mismas cuotas. En tarjetas la primera cuota nace del ciclo real (compra →
+ * corte → pago), salvo que la deuda tenga una fecha de primera cuota puesta.
+ */
+export function scheduleInputFor(
+  debt: Pick<
+    Debt,
+    | "principal"
+    | "annual_rate_ea"
+    | "term_months"
+    | "monthly_payment"
+    | "extra_payment"
+    | "start_date"
+    | "payment_day"
+    | "first_payment_date"
+  >,
+  card?: CardCycle | null,
+): AmortizationInput {
+  let firstPaymentDate = debt.first_payment_date ?? null;
+  if (!firstPaymentDate && card?.statementDay && card?.paymentDay) {
+    firstPaymentDate = paymentDateForStatement(
+      nextStatementDate(debt.start_date, card.statementDay),
+      card.paymentDay,
+    );
+  }
+  return {
+    principal: debt.principal,
+    annualRateEa: debt.annual_rate_ea,
+    termMonths: debt.term_months,
+    monthlyPayment: debt.monthly_payment,
+    extraPayment: debt.extra_payment,
+    startDate: debt.start_date,
+    paymentDay: card?.paymentDay ?? debt.payment_day,
+    firstPaymentDate,
+  };
 }
 
 /** Tasa por defecto de una deuda nueva en la app. */

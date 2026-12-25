@@ -21,6 +21,7 @@ function categoryId(name: string, kind: "income" | "expense"): number {
 
 export function clearAllData() {
   tx(() => {
+    db.exec("DELETE FROM prima_receipts");
     db.exec("DELETE FROM transactions");
     db.exec("DELETE FROM recurring_rules");
     db.exec("DELETE FROM budgets");

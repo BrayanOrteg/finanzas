@@ -1,4 +1,4 @@
-import { addMonthsISO, clampDayOfMonth, todayISO } from "./dates";
+import { addMonthsISO, addMonthsToKey, clampDayOfMonth, todayISO } from "./dates";
 
 export type AmortizationInput = {
   principal: number; // centavos
@@ -7,14 +7,39 @@ export type AmortizationInput = {
   monthlyPayment?: number | null;
   extraPayment?: number;
   startDate?: string;
-  /** Día del mes en que cae la cuota (si no se conoce la primera fecha). */
+  /** Día del mes en que caen las cuotas. Sin él, el de la primera cuota. */
   paymentDay?: number | null;
   /**
    * Primera fecha de pago ya calculada (por ejemplo el ciclo de una tarjeta:
-   * compra → corte → pago). Si viene, manda sobre `paymentDay`.
+   * compra → corte → pago). Manda solo en la primera cuota: desde la segunda,
+   * `paymentDay`.
    */
   firstPaymentDate?: string | null;
 };
+
+/**
+ * Fecha de la primera cuota: la del ciclo de tarjeta si viene, si no el primer
+ * día de pago posterior al inicio, si no un mes después.
+ */
+export function firstPaymentDateOf(input: AmortizationInput): string {
+  const startDate = input.startDate ?? todayISO();
+  return (
+    input.firstPaymentDate ??
+    (input.paymentDay ? nextMonthlyDate(startDate, input.paymentDay) : addMonthsISO(startDate, 1))
+  );
+}
+
+/**
+ * Fecha de la cuota `n` (desde 1). La primera es `first`; las demás caen en
+ * `paymentDay` de cada mes, recortado al último día si el mes es corto. Se
+ * cuenta por mes y no desde la fecha anterior: un 28 de febrero no arrastra el
+ * 28 a marzo.
+ */
+export function scheduleDate(first: string, paymentDay: number | null | undefined, n: number): string {
+  if (n <= 1) return first;
+  const day = paymentDay || Number(first.slice(8, 10));
+  return clampDayOfMonth(`${addMonthsToKey(first.slice(0, 7), n - 1)}-01`, day);
+}
 
 /** Primer día `day` estrictamente posterior a `iso`. */
 function nextMonthlyDate(iso: string, day: number): string {
@@ -72,16 +97,7 @@ export function buildSchedule(input: AmortizationInput): AmortizationResult {
   const extraPayment = Math.max(0, Math.round(input.extraPayment ?? 0));
   const i = eaToMonthlyRate(input.annualRateEa);
 
-  // Fecha de la primera cuota: la del ciclo de tarjeta si viene, si no el
-  // primer día de pago posterior al inicio, si no un mes después.
-  const firstPaymentDate =
-    input.firstPaymentDate ??
-    (input.paymentDay
-      ? nextMonthlyDate(startDate, input.paymentDay)
-      : addMonthsISO(startDate, 1));
-  const paymentDay = input.firstPaymentDate
-    ? Number(input.firstPaymentDate.slice(8, 10))
-    : (input.paymentDay ?? Number(firstPaymentDate.slice(8, 10)));
+  const firstPaymentDate = firstPaymentDateOf({ ...input, startDate });
 
   const rows: AmortizationRow[] = [];
   let balance = principal;
@@ -122,7 +138,7 @@ export function buildSchedule(input: AmortizationInput): AmortizationResult {
 
     rows.push({
       n,
-      date: clampDayOfMonth(addMonthsISO(firstPaymentDate, n - 1), paymentDay),
+      date: scheduleDate(firstPaymentDate, input.paymentDay, n),
       payment: cashPayment,
       interest,
       principal: principalPart,

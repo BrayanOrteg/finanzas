@@ -15,3 +15,10 @@ test("la primera ocurrencia incluye hoy y no pierde la fase quincenal", () => {
   assert.equal(firstOccurrenceFrom("2026-12-01", "2026-12-16", biweekly), "2026-12-29");
   assert.equal(firstOccurrenceFrom("2027-01-30", "2026-12-20", monthly(30)), "2027-01-30");
 });
+
+test("B-14: un año de dos dígitos usa una ventana de siglo", async () => {
+  const { parseFlexibleDate } = await import("./dates");
+  assert.equal(parseFlexibleDate("31/12/99"), "1999-12-31");
+  assert.equal(parseFlexibleDate("01/02/26"), "2026-02-01");
+  assert.equal(parseFlexibleDate("2026-02-30"), null);
+});

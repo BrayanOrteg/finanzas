@@ -19,6 +19,8 @@ import { centsToInput, formatMoney, parseAmountToCents } from "@/lib/finance/mon
 import {
   buildSchedule,
   currentBalanceFromSchedule,
+  firstPaymentDateOf,
+  scheduleDate,
   standardPayment,
 } from "@/lib/finance/amortization";
 import { addMonthsISO, clampDayOfMonth, formatDate, todayISO } from "@/lib/finance/dates";
@@ -27,6 +29,7 @@ import {
   nextStatementDate,
   paymentDateForStatement,
   purchaseRateEa,
+  scheduleInputFor,
 } from "@/lib/finance/card";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -54,29 +57,38 @@ const DEBT_TYPES: Array<{ value: DebtType; label: string }> = [
 
 type CardInfo = { statementDay: number | null; paymentDay: number | null };
 
-/** Primera cuota por defecto: ciclo de tarjeta si hay corte/pago; si no, el día de pago. */
+/** Primera cuota por defecto: la misma regla que el cronograma guardado. */
 function firstPaymentDateFor(
   start: string,
   card: CardInfo | null,
   paymentDay: number | null,
 ): string {
-  if (card?.statementDay && card?.paymentDay) {
-    return paymentDateForStatement(
-      nextStatementDate(start, card.statementDay),
-      card.paymentDay,
-    );
-  }
-  const day = paymentDay ?? Number(start.slice(8, 10));
-  const candidate = clampDayOfMonth(start, day);
-  return candidate > start ? candidate : clampDayOfMonth(addMonthsISO(start, 1), day);
+  const input = scheduleInputFor(
+    {
+      principal: 0,
+      annual_rate_ea: 0,
+      term_months: 1,
+      monthly_payment: null,
+      extra_payment: 0,
+      start_date: start,
+      payment_day: paymentDay ?? Number(start.slice(8, 10)),
+      first_payment_date: null,
+    },
+    card,
+  );
+  return firstPaymentDateOf(input);
 }
 
-/** Cuotas vencidas hasta hoy a partir de la primera cuota. */
-function paidCountFor(firstPayment: string, termMonths: number): number {
+/** Cuotas vencidas hasta hoy, con las mismas fechas del cronograma. */
+function paidCountFor(
+  firstPayment: string,
+  termMonths: number,
+  paymentDay: number | null,
+): number {
   if (!firstPayment || termMonths <= 0) return 0;
   let count = 0;
-  for (let n = 0; n < termMonths; n += 1) {
-    if (addMonthsISO(firstPayment, n) <= todayISO()) count += 1;
+  for (let n = 1; n <= termMonths; n += 1) {
+    if (scheduleDate(firstPayment, paymentDay, n) <= todayISO()) count += 1;
     else break;
   }
   return count;
@@ -165,7 +177,11 @@ export function DebtDialog({
     : "";
   const [firstPayment, setFirstPayment] = useState(seedFirstPayment);
   const [paid, setPaid] = useState(() =>
-    seed ? String(paidCountFor(seedFirstPayment, seed.term_months)) : "0",
+    seed
+      ? String(
+          paidCountFor(seedFirstPayment, seed.term_months, seedCard?.paymentDay ?? seed.payment_day),
+        )
+      : "0",
   );
   const [payment, setPayment] = useState(
     seed?.monthly_payment ? centsToInput(seed.monthly_payment) : "",
@@ -216,7 +232,11 @@ export function DebtDialog({
           firstPaymentDateFor(seed.start_date, seedCard, seed.payment_day))
       : "";
     setFirstPayment(first);
-    setPaid(seed ? String(paidCountFor(first, seed.term_months)) : "0");
+    setPaid(
+      seed
+        ? String(paidCountFor(first, seed.term_months, seedCard?.paymentDay ?? seed.payment_day))
+        : "0",
+    );
     setPayment(seed?.monthly_payment ? centsToInput(seed.monthly_payment) : "");
     setExtra(seed ? centsToInput(seed.extra_payment) : "0");
     setAccountId(seed?.account_id ?? "");
@@ -251,6 +271,8 @@ export function DebtDialog({
         }
       : null;
   const hasCardCycle = Boolean(cardInfo?.statementDay && cardInfo?.paymentDay);
+  // El día de las cuotas desde la segunda: el de la tarjeta, o el que escribas.
+  const effectivePaymentDay = cardInfo?.paymentDay ?? (Number(paymentDay) || null);
   // Ciclo real: compra → corte → pago (ej. 31 oct, corte 14 → paga 4 dic).
   const cardCycle = hasCardCycle
     ? (() => {
@@ -276,9 +298,7 @@ export function DebtDialog({
           monthlyPayment: payment.trim() ? parseAmountToCents(payment) : null,
           extraPayment: parseAmountToCents(extra) ?? 0,
           startDate,
-          paymentDay: hasCardCycle
-            ? cardInfo!.paymentDay
-            : Number(paymentDay) || null,
+          paymentDay: effectivePaymentDay,
           firstPaymentDate: firstPayment || null,
         })
       : null;
@@ -348,7 +368,7 @@ export function DebtDialog({
 
   function handleFirstPaymentChange(value: string) {
     setFirstPayment(value);
-    setPaid(String(paidCountFor(value, termNumber)));
+    setPaid(String(paidCountFor(value, termNumber, effectivePaymentDay)));
   }
 
   function handlePaidChange(value: string) {
@@ -357,7 +377,7 @@ export function DebtDialog({
     const day = hasCardCycle
       ? cardInfo!.paymentDay!
       : Number(paymentDay) || Number(todayISO().slice(8, 10));
-    setFirstPayment(addMonthsISO(nextPaymentDate(day, todayISO()), -count));
+    setFirstPayment(clampDayOfMonth(addMonthsISO(nextPaymentDate(day, todayISO()), -count), day));
   }
 
   function handleStartDateChange(value: string) {
@@ -368,7 +388,7 @@ export function DebtDialog({
       Number(paymentDay) || null,
     );
     setFirstPayment(first);
-    setPaid(String(paidCountFor(first, termNumber)));
+    setPaid(String(paidCountFor(first, termNumber, effectivePaymentDay)));
   }
 
   function handlePaymentDayChange(value: string) {
@@ -379,7 +399,7 @@ export function DebtDialog({
       Number(value) || null,
     );
     setFirstPayment(first);
-    setPaid(String(paidCountFor(first, termNumber)));
+    setPaid(String(paidCountFor(first, termNumber, cardInfo?.paymentDay ?? (Number(value) || null))));
   }
 
   function handleTermChange(value: string) {

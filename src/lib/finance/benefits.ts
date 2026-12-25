@@ -75,16 +75,34 @@ export function primaSemesterAmount(
   return Math.round((Math.max(0, input.grossMonthly) * days) / YEAR_DAYS);
 }
 
-/** Prima recibida en un año calendario (los dos semestres). */
-export function primaYearAmount(year: number, input: BenefitsInput, cutoff?: string): number {
-  return (
-    primaSemesterAmount(year, 1, input, cutoff) + primaSemesterAmount(year, 2, input, cutoff)
+/** Prima de un año calendario (los dos semestres). Lo ya recibido manda sobre el cálculo. */
+export function primaYearAmount(
+  year: number,
+  input: BenefitsInput,
+  cutoff?: string,
+  received: PrimaReceipts = {},
+): number {
+  return ([1, 2] as const).reduce(
+    (sum, half) => sum + (received[primaKey(year, half)] ?? primaSemesterAmount(year, half, input, cutoff)),
+    0,
   );
+}
+
+/**
+ * Prima ya recibida, por semestre: `primaKey(año, semestre)` → monto real del
+ * movimiento, en centavos. Ese semestre deja de esperarse y suma lo que llegó.
+ */
+export type PrimaReceipts = Readonly<Record<string, number>>;
+
+export function primaKey(year: number, half: 1 | 2): string {
+  return `${year}-${half}`;
 }
 
 export type PrimaEvent = {
   date: string;
   amount: number;
+  /** Año del semestre (no siempre el del pago: un semestre puede rodar al siguiente). */
+  year: number;
   half: 1 | 2;
   label: string;
   /** Días trabajados que dan derecho a este pago. */
@@ -101,6 +119,8 @@ export function primaEventsInRange(
   from: string,
   to: string,
   payDay: number | null,
+  /** Semestres ya recibidos: no se esperan otra vez. */
+  received: PrimaReceipts = {},
 ): PrimaEvent[] {
   if (!input.startDate || input.grossMonthly <= 0) return [];
   const day = payDay ?? 20;
@@ -113,6 +133,7 @@ export function primaEventsInRange(
   const lastYear = Number(to.slice(0, 4)) + 1;
   for (let year = firstYear; year <= lastYear; year += 1) {
     for (const semester of SEMESTERS) {
+      if (primaKey(year, semester.half) in received) continue;
       const amount = primaSemesterAmount(year, semester.half, input);
       if (amount <= 0) continue;
       let date = clampDayOfMonth(
@@ -134,6 +155,7 @@ export function primaEventsInRange(
       out.push({
         date,
         amount,
+        year,
         half: semester.half,
         days: Math.min(
           SEMESTER_DAYS,

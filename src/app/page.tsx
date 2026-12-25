@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ArrowRight, ShoppingBag, TrendingDown, TrendingUp, Wallet } from "lucide-react";
-import { getDashboardData } from "@/lib/queries";
+import { getDashboardData, getPrimaReceipts } from "@/lib/queries";
 import { buildProjection, debtsForProjection } from "@/lib/finance/projection";
 import { primaYearAmount } from "@/lib/finance/benefits";
 import { computeSalary, estimateIncomeTax, TAX_RULES_2026 } from "@/lib/finance/tax";
@@ -68,10 +68,12 @@ export default async function DashboardPage({
     smmlv: taxSmmlv,
   });
   // La prima del año entra al ingreso bruto (pago laboral del año que lo recibe).
-  const taxPrima = primaYearAmount(Number(todayISO().slice(0, 4)), {
-    grossMonthly: taxGrossMonthly,
-    startDate: data.settings.job_start_date || null,
-  });
+  const taxPrima = primaYearAmount(
+    Number(todayISO().slice(0, 4)),
+    { grossMonthly: taxGrossMonthly, startDate: data.settings.job_start_date || null },
+    undefined,
+    getPrimaReceipts(),
+  );
   const taxAnnual =
     (taxGrossMonthly + taxAuxiliaries) * 12 +
     taxPrima +

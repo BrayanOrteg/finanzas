@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { migratePaymentDates } from "@/lib/migrations/payment-dates";
 import { ensureSalaryRule } from "@/lib/salary-rules";
 
 const DB_PATH =
@@ -17,10 +18,11 @@ function createConnection(): DatabaseSync {
   fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
   const database = new DatabaseSync(DB_PATH);
   // Los pragmas van FUERA de la transacción: journal_mode no cambia el modo si
-  // se ejecuta dentro de una.
+  // se ejecuta dentro de una. busy_timeout va primero: pasar una base a WAL
+  // necesita un lock, y en `pnpm build` 15 procesos la abren a la vez.
+  database.exec("PRAGMA busy_timeout = 5000;");
   database.exec("PRAGMA journal_mode = WAL;");
   database.exec("PRAGMA foreign_keys = ON;");
-  database.exec("PRAGMA busy_timeout = 5000;");
   database.exec("PRAGMA synchronous = NORMAL;");
   initDatabase(database);
   return database;
@@ -169,6 +171,14 @@ function migrate(database: DatabaseSync) {
     .all() as unknown as Array<{ name: string }>;
   if (debtColumns.some((item) => item.name === "included_in_account")) {
     database.exec("ALTER TABLE debts DROP COLUMN included_in_account");
+  }
+
+  // Las cuotas desde la segunda caen en el día de pago, no en el de la primera.
+  const dates = migratePaymentDates(database);
+  if (dates && (dates.moved > 0 || dates.failed.length > 0)) {
+    console.log(
+      `Fechas de cuota: ${dates.moved} registros movidos; deudas con error [${dates.failed.join(", ")}]`,
+    );
   }
 }
 

@@ -18,6 +18,7 @@ import type {
 import {
   buildSchedule,
   standardPayment,
+  type AmortizationInput,
   type AmortizationResult,
 } from "@/lib/finance/amortization";
 import {
@@ -42,7 +43,7 @@ import {
   type CalendarEvent,
   type CashflowEvent,
 } from "@/lib/finance/calendar";
-import { nextStatementDate, paymentDateForStatement } from "@/lib/finance/card";
+import { scheduleInputFor, type CardCycle } from "@/lib/finance/card";
 import {
   openInstallments,
   scheduleObligation,
@@ -53,7 +54,9 @@ import {
 import {
   cesantiasState,
   primaEventsInRange,
+  primaKey,
   primaYearAmount,
+  type PrimaReceipts,
   type BenefitsInput,
 } from "@/lib/finance/benefits";
 
@@ -612,6 +615,8 @@ export type DebtWithMetrics = Debt & {
   payoffDate: string | null;
   progress: number;
   schedule: AmortizationResult;
+  /** Con qué se armó `schedule`: la tabla de amortización lo recalcula con otro abono. */
+  scheduleInput: AmortizationInput;
 };
 
 export function getDebts(activeOnly = true): Debt[] {
@@ -623,27 +628,12 @@ export function getDebts(activeOnly = true): Debt[] {
 export function debtMetrics(
   debt: Debt,
   asOf = todayISO(),
-  card?: { statementDay: number | null; paymentDay: number | null } | null,
+  card?: CardCycle | null,
   paidAmounts: ReadonlyMap<string, number> = new Map(),
   shares: Array<DebtShare & { payments: DebtSharePayment[] }> = [],
 ): DebtWithMetrics {
-  // En tarjetas, la primera cuota nace del ciclo real: compra → corte → pago.
-  // Si la deuda tiene una fecha de primera cuota explícita, esa manda.
-  let firstPaymentDate: string | null = debt.first_payment_date ?? null;
-  if (!firstPaymentDate && card?.statementDay && card?.paymentDay) {
-    const statement = nextStatementDate(debt.start_date, card.statementDay);
-    firstPaymentDate = paymentDateForStatement(statement, card.paymentDay);
-  }
-  const schedule = buildSchedule({
-    principal: debt.principal,
-    annualRateEa: debt.annual_rate_ea,
-    termMonths: debt.term_months,
-    monthlyPayment: debt.monthly_payment,
-    extraPayment: debt.extra_payment,
-    startDate: debt.start_date,
-    paymentDay: card?.paymentDay ?? debt.payment_day,
-    firstPaymentDate,
-  });
+  const scheduleInput = scheduleInputFor(debt, card);
+  const schedule = buildSchedule(scheduleInput);
   // Fracción pagada de cada cuota: lo que salió de tu bolsillo sobre el valor
   // de la fila. Tu mitad de una deuda compartida deja la fila a medias (0,5),
   // así que el saldo baja solo por tu parte y la del otro sigue debiéndose.
@@ -682,6 +672,7 @@ export function debtMetrics(
     payoffDate: currentBalance > 0 ? schedule.payoffDate : asOf,
     progress,
     schedule,
+    scheduleInput,
   };
 }
 
@@ -1376,17 +1367,85 @@ export function getBenefits(asOf = todayISO()) {
   };
   const salaryDay = Number(settings.salary_day || 0) || null;
   const year = Number(asOf.slice(0, 4));
+  const receipts = primaReceiptRows();
+  const amounts: PrimaReceipts = Object.fromEntries(
+    receipts.map((row) => [primaKey(row.year, row.half), row.amount]),
+  );
+  // Sin descontar lo recibido: cada pago se muestra con su estado.
+  const events = primaEventsInRange(
+    benefits,
+    isoAddDays(asOf, -PRIMA_LINK_PAST_DAYS),
+    isoAddDays(asOf, 450),
+    salaryDay,
+  ).map((event) => ({
+    ...event,
+    received: receipts.find((row) => row.year === event.year && row.half === event.half) ?? null,
+  }));
+  const linkUntil = isoAddDays(asOf, PRIMA_LINK_AHEAD_DAYS);
   return {
     benefits,
     salaryDay,
     asOf,
-    /** Próximos pagos de prima (~15 meses, para ver los dos del año que sigue). */
-    upcoming: primaEventsInRange(benefits, asOf, isoAddDays(asOf, 450), salaryDay),
-    /** Prima que se recibe en el año calendario (los dos semestres). */
-    primaYear: primaYearAmount(year, benefits),
-    previousPrimaYear: primaYearAmount(year - 1, benefits),
+    /** Próximos pagos de prima que faltan (~15 meses, los dos del año que sigue). */
+    upcoming: events.filter((event) => !event.received && event.date >= asOf),
+    /**
+     * Pagos para la lista: los que vienen, los recibidos y los recientes que
+     * pueden haber llegado (`linkable`).
+     */
+    prima: events
+      .map((event) => ({ ...event, linkable: !event.received && event.date <= linkUntil }))
+      .filter((event) => event.received || event.linkable || event.date >= asOf),
+    /** Ingresos que pueden ser la prima, para vincularlos. */
+    primaCandidates: primaCandidates(asOf),
+    /** Prima del año calendario (los dos semestres), con lo recibido en vez del cálculo. */
+    primaYear: primaYearAmount(year, benefits, undefined, amounts),
+    previousPrimaYear: primaYearAmount(year - 1, benefits, undefined, amounts),
     cesantias: cesantiasState(benefits, asOf),
   };
+}
+
+/** Una prima puede llegar antes del día de nómina, o vincularse unas semanas después. */
+const PRIMA_LINK_PAST_DAYS = 120;
+const PRIMA_LINK_AHEAD_DAYS = 60;
+
+type PrimaReceiptRow = {
+  year: number;
+  half: 1 | 2;
+  transaction_id: number;
+  amount: number;
+  date: string;
+  description: string;
+};
+
+function primaReceiptRows(): PrimaReceiptRow[] {
+  return all<PrimaReceiptRow>(
+    `SELECT r.year, r.half, r.transaction_id, t.amount, t.date, t.description
+     FROM prima_receipts r JOIN transactions t ON t.id = r.transaction_id
+     ORDER BY r.year, r.half`,
+  );
+}
+
+/** Lo que ya llegó de cada semestre, con el monto del movimiento. */
+export function getPrimaReceipts(): PrimaReceipts {
+  return Object.fromEntries(
+    primaReceiptRows().map((row) => [primaKey(row.year, row.half), row.amount]),
+  );
+}
+
+/**
+ * Ingresos recientes que no vienen de un recurrente ni son ya otra prima. Los
+ * que dicen "prima" van primero: es solo el orden, el usuario elige.
+ */
+function primaCandidates(asOf: string) {
+  return all<{ id: number; date: string; amount: number; description: string; account_name: string }>(
+    `SELECT t.id, t.date, t.amount, t.description, a.name AS account_name
+     FROM transactions t JOIN accounts a ON a.id = t.account_id
+     WHERE t.type = 'income' AND t.recurring_id IS NULL AND t.date >= ? AND t.date <= ?
+       AND t.id NOT IN (SELECT transaction_id FROM prima_receipts)
+     ORDER BY (lower(t.description) LIKE '%prima%') DESC, t.date DESC
+     LIMIT 30`,
+    [isoAddDays(asOf, -PRIMA_LINK_PAST_DAYS - 60), asOf],
+  );
 }
 
 
@@ -1628,6 +1687,8 @@ function calendarSources(settings: Settings, debts: DebtWithMetrics[]) {
       grossMonthly: Number(settings.salary_gross || 0),
       startDate: settings.job_start_date || null,
     } satisfies BenefitsInput,
+    /** Semestres de prima que ya llegaron: el calendario no los espera. */
+    primaReceipts: getPrimaReceipts(),
   };
 }
 
@@ -1666,7 +1727,13 @@ function eventsFor(
     debts: sources.debts,
     family: sources.family,
     prima: sources.salary.active
-      ? primaEventsInRange(sources.benefits, input.from, input.to, sources.salaryDay)
+      ? primaEventsInRange(
+          sources.benefits,
+          input.from,
+          input.to,
+          sources.salaryDay,
+          sources.primaReceipts,
+        )
       : [],
     ...(input.plan ? { wishlist: input.plan.wishlist, cards: input.plan.cards } : {}),
   });
