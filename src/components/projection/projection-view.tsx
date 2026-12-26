@@ -11,6 +11,8 @@ import {
   type ScenarioDraft,
 } from "@/components/projection/scenario-editor";
 import { applyScenarios, type ScenarioContext } from "@/lib/finance/scenarios";
+import { purchaseRateEa } from "@/lib/finance/card";
+import { CreditSection, type CreditScenario } from "@/components/projection/credit-section";
 import {
   scenarioColor,
   scenarioTitle,
@@ -216,6 +218,28 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
   const lastMonth = shown.months[shown.months.length - 1];
   const baseLast = result.months[result.months.length - 1];
   const vsBase = (base: number) => (hasScenario ? ` · base ${formatMoney(base)}` : "");
+  // Créditos nuevos de los escenarios activos, para "¿Me lo aprobarían?".
+  const credits: CreditScenario[] = scenarios.flatMap((scenario, index) => {
+    if (!scenario.active || (scenario.type !== "loan" && scenario.type !== "card_purchase")) return [];
+    const installment = applied.outcomes.get(scenario.id)?.newInstallment;
+    if (!installment) return [];
+    return [
+      {
+        id: scenario.id,
+        title: scenarioTitle(scenario),
+        color: scenarioColor(scenario, index),
+        installment,
+        rateEa:
+          scenario.type === "loan" ? scenario.rateEa : (scenario.rateEa ?? purchaseRateEa(scenario.installments)),
+        termMonths: scenario.type === "loan" ? scenario.termMonths : scenario.installments,
+      },
+    ];
+  });
+  const openScenarioForm = (next: ScenarioDraft) => {
+    setDraft(next);
+    document.getElementById("escenarios")?.scrollIntoView({ behavior: "smooth" });
+  };
+
   const payoffOverride = new Map(
     [...applied.outcomes.entries()]
       .filter(([id]) => scenarios.find((item) => item.id === id)?.active)
@@ -384,10 +408,7 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
                   size="sm"
                   variant="outline"
                   className="mt-2"
-                  onClick={() => {
-                    setDraft({ type: "receivable", receivable: "all" });
-                    document.getElementById("escenarios")?.scrollIntoView({ behavior: "smooth" });
-                  }}
+                  onClick={() => openScenarioForm({ type: "receivable", receivable: "all" })}
                 >
                   Simular estos cobros
                 </Button>
@@ -411,6 +432,15 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
         onChange={changeScenarios}
       />
       </div>
+
+      <CreditSection
+        capacity={data.capacity}
+        credits={credits}
+        tightest={shown.tightest}
+        firstNegative={shown.firstNegative}
+        today={data.today}
+        onTryCredit={() => openScenarioForm({ type: "loan" })}
+      />
 
       <Card>
         <CardHeader>

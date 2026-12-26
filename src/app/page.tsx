@@ -53,7 +53,6 @@ export default async function DashboardPage({
     return <Onboarding />;
   }
 
-  const averageIncome = data.averages.income || Number(data.settings.monthly_income || 0);
   const liquidAccounts = data.accounts.filter((account) =>
     ["cash", "bank", "savings"].includes(account.type),
   );
@@ -298,9 +297,9 @@ export default async function DashboardPage({
         </Card>
 
         <CapacityCard
-          netIncome={averageIncome}
-          existingInstallments={data.debt.totalPayment}
-          dtiLimit={Number(data.settings.dti_limit || 30)}
+          netIncome={data.capacity.netIncome}
+          existingInstallments={data.capacity.existingInstallments}
+          dtiLimit={data.capacity.dtiLimit}
           totalDebtBalance={data.debt.totalBalance}
         />
       </div>

@@ -2,7 +2,6 @@ import {
   ArrowLeftRight,
   CalendarDays,
   CreditCard,
-  Gauge,
   Gift,
   LayoutDashboard,
   Receipt,
@@ -59,16 +58,10 @@ export const NAV_ITEMS: NavItem[] = [
     description: "Amortización y plan de pago",
   },
   {
-    href: "/capacidad",
-    label: "Capacidad",
-    icon: Gauge,
-    description: "Cuánto puedes endeudarte",
-  },
-  {
     href: "/proyeccion",
     label: "Proyección",
     icon: TrendingUp,
-    description: "Tu futuro a 12 meses",
+    description: "Saldo día a día, escenarios y crédito",
   },
   {
     href: "/prestaciones",

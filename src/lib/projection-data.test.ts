@@ -209,3 +209,20 @@ test("abono extra sobre datos reales: cuotas de la base + escenario = cronograma
   assert.equal(debtLines.filter((line) => line.id === `debt-${id}`).length, 1);
   assert.equal(debtLines.find((line) => line.id === `debt-${id}`)!.rows.length, fresh.rows.length);
 });
+
+test("% de endeudamiento: ingreso de Ajustes y solo cuotas de deudas con saldo y de 2+ cuotas", async () => {
+  const { dtiInputs, getDebtSummary } = await import("@/lib/queries");
+  setSettings({ monthly_income: "560000000", dti_limit: "35" });
+  makeDebt({ name: "Moto", principal: 600_000_000, term_months: 12, start_date: "2026-12-15", payment_day: 10 });
+  makeDebt({ name: "Compra 1 cuota", principal: 90_000_000, term_months: 1, start_date: "2026-12-15", payment_day: 10 });
+  makeDebt({ name: "Pagada", principal: 12_000_000, term_months: 2, start_date: "2026-01-01", payment_day: 5 });
+  const debt = getDebtSummary();
+  const moto = debt.overview.items.find((item) => item.name === "Moto")!;
+  const inputs = dtiInputs({ monthly_income: "560000000", dti_limit: "35" }, debt.overview.items);
+  assert.equal(inputs.netIncome, 560_000_000);
+  assert.equal(inputs.dtiLimit, 35);
+  assert.equal(inputs.existingInstallments, moto.payment + moto.extra_payment);
+  assert.deepEqual(getProjectionData().capacity, inputs);
+  // Sin ingreso en Ajustes, el promedio de ingresos.
+  assert.equal(dtiInputs({}, []).netIncome, 0);
+});
