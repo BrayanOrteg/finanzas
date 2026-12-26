@@ -123,3 +123,37 @@ export function computeCapacity(input: CapacityInput): CapacityResult {
     },
   };
 }
+
+/**
+ * "¿Me lo aprobarían?": el % de endeudamiento antes y después de sumar las
+ * cuotas de créditos nuevos, contra el límite, y la cuota máxima que cabe hoy
+ * con el monto equivalente a esa tasa y plazo.
+ */
+export function creditImpact(input: {
+  netIncome: number;
+  existingInstallments: number;
+  dtiLimit: number;
+  newInstallments: number;
+  annualRateEa: number;
+  termMonths: number;
+}) {
+  const capacity = computeCapacity({
+    netIncome: input.netIncome,
+    existingInstallments: input.existingInstallments,
+    maxDtiPct: input.dtiLimit,
+    annualRateEa: input.annualRateEa,
+    termMonths: input.termMonths,
+  });
+  const income = Math.max(0, input.netIncome);
+  const dtiAfter =
+    income > 0 ? ((Math.max(0, input.existingInstallments) + Math.max(0, input.newInstallments)) / income) * 100 : 0;
+  return {
+    dtiBefore: capacity.currentDti,
+    dtiAfter,
+    fits: income > 0 && dtiAfter <= input.dtiLimit,
+    riskBefore: riskFromDti(capacity.currentDti),
+    riskAfter: riskFromDti(dtiAfter),
+    maxInstallment: capacity.maxInstallment,
+    maxPrincipal: capacity.maxPrincipal,
+  };
+}

@@ -47,9 +47,9 @@ export function CapacityCard({
           </CardTitle>
           <p className="mt-1 text-xs text-muted-foreground">Con tu ingreso y cuotas actuales</p>
         </div>
-        <Link href="/capacidad">
+        <Link href="/proyeccion#credito">
           <Button variant="ghost" size="sm">
-            Calcular
+            Probar
           </Button>
         </Link>
       </CardHeader>
@@ -84,7 +84,7 @@ export function CapacityCard({
           </div>
         </div>
         <p className="text-[10px] leading-relaxed text-muted-foreground">
-          Estimado con tasa {formatNumber(DEFAULT_DEBT_RATE_EA, 1)}% EA a 60 meses. Ajusta los supuestos en la calculadora.
+          Estimado con tasa {formatNumber(DEFAULT_DEBT_RATE_EA, 1)}% EA a 60 meses. Prueba un crédito en Proyección.
         </p>
       </CardContent>
     </Card>

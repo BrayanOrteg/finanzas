@@ -53,13 +53,11 @@ una base de datos SQLite en `data/finanzas.db`, sin nube, sin cuentas y sin tele
   app ajusta la fecha de inicio y calcula el saldo actual (p. ej. 3 de 9 cuotas pagadas →
   saldo del 66,7 % y 6 cuotas pendientes). Si tu banco te da otro saldo, usa el saldo actual
   como capital y 0 cuotas pagadas.
-- **Capacidad**: cuánto puedes endeudarte según tu ingreso, cuotas actuales y DTI máximo,
-  con prueba de estrés. La tarjeta del dashboard usa la misma tasa por defecto que la
-  calculadora (27,9 % EA, `DEFAULT_DEBT_RATE_EA`).
 - **Proyección**: tu saldo día a día, de 3 a 24 meses, con los mismos eventos del calendario
   (sueldo, prima, recurrentes, cuotas reales) más lo que debes a la familia, el plan de compras,
   el saldo de tarjeta sin cuotas y tu gasto variable promedio por categoría. Muestra el día más
-  apretado y el primer día en negativo. Ver [Proyección](#proyección).
+  apretado y el primer día en negativo, escenarios "¿y si…?" y la sección **Crédito** (antes la
+  página Capacidad, que ahora redirige ahí). Ver [Proyección](#proyección).
 - **Prestaciones**: prima de servicios (proporcional a tu tiempo trabajado, con tu fecha de
   ingreso) y cesantías acumuladas. Los pagos de prima entran al calendario, al flujo de caja y a las
   proyecciones del plan de compras; las cesantías se ven aparte y no tocan tu liquidez.
@@ -430,8 +428,9 @@ En el calendario, el plan de compras, el "Libre este mes" y la proyección, la c
 deuda compartida se descuenta **solo por tu fracción**: si el 100 % de una deuda es de otra
 persona, esa cuota no aparece en "Otras obligaciones" ni reduce tu saldo proyectado. Las deudas
 al 100 % de otra persona tampoco suman al saldo de la deuda ni al saldo sin mapear; en el
-dashboard y en Proyección se muestra "De otro". En Capacidad se sigue mostrando la cuota
-completa porque el banco evalúa la deuda a tu nombre.
+dashboard y en Proyección se muestra "De otro". En el % de endeudamiento (sección Crédito y
+tarjeta del dashboard) se sigue contando la cuota completa porque el banco evalúa la deuda a tu
+nombre.
 
 ### Cuotas pagadas (`debt_paid_marks` / `debt_payment_batches`)
 
@@ -619,6 +618,21 @@ un escenario nuevo no puede empezar en un mes que ya pasó.
 | Abono extra a una deuda | Recalcula el cronograma desde la próxima cuota pendiente con el abono (sumado al ya guardado); los movimientos son la diferencia de cuota en cada fecha. Dice cuándo termina y cuánto interés ahorras. Una deuda admite un solo abono extra |
 | Presto plata | Sale ese mes y vuelve en uno o N meses desde el mes de devolución |
 | Plata que me deben | Una entrada de Familia o un monto en un mes, o todas las que tienen fecha, cada una en su fecha (vencidas: mañana) |
+
+**Crédito (`#credito`).** Siempre visible en Proyección; reemplaza la página Capacidad (`/capacidad`
+redirige aquí) y la tarjeta del dashboard enlaza a ella.
+- **% de endeudamiento** = cuotas al mes ÷ ingreso (`dtiInputs`, el mismo en la tarjeta del
+  dashboard). El ingreso es "Ingreso mensual" de Ajustes (lo que miraría un banco); si no hay, el
+  promedio de ingresos de 3 meses. Las cuotas son las completas (con abono guardado) de las
+  deudas **con saldo y de 2 o más cuotas**: una compra de 1 cuota es el pago de la tarjeta, no una
+  cuota mensual, y una deuda pagada no tiene cuota.
+- Sin un préstamo o compra a cuotas entre los escenarios activos: tu % de hoy y la cuota máxima
+  que cabe en tu límite (`dti_limit`).
+- Con uno: **"¿Me lo aprobarían?"** compara el % antes y después (sumando la primera cuota
+  completa del crédito nuevo) contra tu límite, con la clasificación de `riskFromDti`, y muestra
+  la cuota máxima y el monto equivalente con la tasa y el plazo del escenario
+  (`computeCapacity`). Es una aproximación: el banco puede usar el ingreso certificado. **"¿Me alcanza?"** muestra el día más apretado con los escenarios
+  activos y si el saldo baja de cero en el horizonte.
 
 El dashboard usa el mismo motor para "Proyección a 6 meses" (el mes en curso y 6 más), con los
 ajustes guardados del variable y sin escenarios.

@@ -1824,6 +1824,28 @@ type PlanningBase = {
   sources: ReturnType<typeof calendarSources>;
 };
 
+/**
+ * Lo que entra al % de endeudamiento (sección Crédito y tarjeta del dashboard).
+ * - Ingreso: "Ingreso mensual" de Ajustes (lo que miraría un banco); si no hay,
+ *   el promedio de ingresos de 3 meses.
+ * - Cuotas: completas (con abono guardado) de las deudas con saldo y de 2 o más
+ *   cuotas. Una compra de 1 cuota es el pago de la tarjeta, no una cuota
+ *   mensual; una deuda pagada no tiene cuota. Se cuenta la cuota completa aunque
+ *   parte sea de otra persona: el banco evalúa la deuda a tu nombre.
+ */
+export function dtiInputs(
+  settings: Settings,
+  items: Array<Pick<DebtWithMetrics, "currentBalance" | "term_months" | "payment" | "extra_payment">>,
+): { netIncome: number; existingInstallments: number; dtiLimit: number } {
+  return {
+    netIncome: Number(settings.monthly_income || 0) || getMonthlyAverages(3).income,
+    existingInstallments: items
+      .filter((item) => item.currentBalance > 0 && item.term_months > 1)
+      .reduce((sum, item) => sum + item.payment + item.extra_payment, 0),
+    dtiLimit: Number(settings.dti_limit || 30),
+  };
+}
+
 /** Deudas y fuentes del calendario: lo caro de calcular, una vez por request. */
 function planningBase(): PlanningBase {
   const settings = getSettings();
@@ -2352,11 +2374,7 @@ export function getProjectionData(base: PlanningBase = planningBase()): Projecti
     debtLines,
     debts,
     receivables,
-    capacity: {
-      netIncome: getMonthlyAverages(3).income || Number(settings.monthly_income || 0),
-      existingInstallments: debt.totalPayment,
-      dtiLimit: Number(settings.dti_limit || 30),
-    },
+    capacity: dtiInputs(settings, debt.overview.items),
     scenarioInputs: {
       monthlyIncome: Number(settings.monthly_income || 0),
       debts: scenarioDebts,
@@ -2421,5 +2439,6 @@ export function getDashboardData(month: string) {
     upcomingEvents,
     wishlist,
     projection: getProjectionData(base),
+    capacity: dtiInputs(settings, debt.overview.items),
   };
 }

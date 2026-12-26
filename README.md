@@ -130,8 +130,7 @@ Secuencia que se puede verificar sola:
 | **Plan de compras** | Simula una compra en efectivo o con tarjeta antes de hacerla: cupo, ciclo de corte→pago, colchón de emergencia y saldo proyectado a la fecha de pago |
 | **Presupuestos** | Límites por categoría, copiado del mes anterior, avisos de exceso |
 | **Deudas** | Amortización francesa con tasa efectiva anual, cuota, intereses restantes, fecha de liberación, partes asignadas a otras personas con *Me pagó* y pago automático, historial de pagos |
-| **Capacidad** | Cuánto puedes endeudarte según ingreso, cuotas actuales y DTI máximo |
-| **Proyección** | 12 meses con escenarios conservador / base / optimista |
+| **Proyección** | Saldo día a día de 3 a 24 meses con los eventos del calendario y tu gasto variable por categoría (ajustable); escenarios "¿y si…?" con nombre y color (sueldo, crédito, compra a cuotas, abono extra, préstamos y cobros) y la sección Crédito: % de endeudamiento antes y después y si te alcanza |
 | **Prestaciones** | Prima de servicios (proporcional a tu tiempo trabajado) y cesantías acumuladas |
 | **Impuestos** | Sueldo bruto → neto con salud, pensión y fondo de solidaridad; estimación de renta y los tres topes de obligación de declarar |
 | **Familia** | Préstamos y gastos compartidos en ambas direcciones, abonos, deudas compartidas |
