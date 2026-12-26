@@ -586,6 +586,13 @@ días observados (hasta 90; la pantalla avisa con menos de 30). En el mes en cur
 que falta: por categoría, `máx(0, promedio del mes − lo ya gastado)`, repartido en los días que
 quedan.
 
+**Ajustes del variable.** En la tarjeta "Gasto variable por categoría" puedes escribir cuánto
+esperas gastar al mes en una categoría (reemplaza su promedio) y un ajuste general en % para las
+demás. La proyección cambia en vivo; con **Guardar ajustes** quedan como la base, también en el
+dashboard. Se guardan en el ajuste `projection_settings` (JSON validado al guardar y al leer): si
+no se puede leer, la pantalla avisa y usa el promedio; un ajuste de una categoría borrada se
+ignora con aviso. Si se guarda desde dos equipos, gana el último.
+
 **Una compra a cuotas con tarjeta no se cuenta dos veces.** Es un gasto de la tarjeta y además
 una deuda cuyas cuotas ya salen en Cuotas. Por tarjeta y mes se resta del variable el capital de
 las deudas que viven dentro de ese saldo y nacieron ese mes (sin pasar de lo gastado), repartido
@@ -595,8 +602,8 @@ una compra del plan no se restan: su gasto ya se excluyó por el enlace.
 **La deuda** al cierre de cada mes parte de tu saldo real de hoy y le resta lo que el cronograma
 amortiza hasta ese día (por tu fracción). Una deuda 100 % de otra persona se muestra "De otro".
 
-El dashboard usa el mismo motor para "Proyección a 6 meses" (el mes en curso y 6 más), sin
-escenarios.
+El dashboard usa el mismo motor para "Proyección a 6 meses" (el mes en curso y 6 más), con los
+ajustes guardados del variable y sin escenarios.
 
 ## API REST
 

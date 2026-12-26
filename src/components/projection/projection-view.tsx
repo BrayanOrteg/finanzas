@@ -1,15 +1,18 @@
 "use client";
 
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useMemo, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { toast } from "sonner";
+import { saveProjectionSettings } from "@/lib/actions/projection";
+import { VariableEditor } from "@/components/projection/variable-editor";
 import { ChevronDown, ChevronRight, TrendingUp } from "lucide-react";
 import type { ProjectionData } from "@/lib/queries";
 import {
   buildCashflowProjection,
-  categoryMonthly,
   debtBalanceByMonth,
   monthEnd,
   monthsOfRange,
-  NO_ADJUSTMENTS,
+  type VariableAdjustments,
   variableEvents,
 } from "@/lib/finance/projection";
 import { formatMoney } from "@/lib/finance/money";
@@ -69,6 +72,28 @@ function Stat({
 export function ProjectionView({ data }: { data: ProjectionData }) {
   const [horizon, setHorizon] = useState("12");
   const [openMonth, setOpenMonth] = useState<string | null>(null);
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+  // Lo guardado y lo que se está editando: la proyección usa lo editado en vivo.
+  const [saved, setSaved] = useState<VariableAdjustments>(data.settings.variable);
+  const [adjustments, setAdjustments] = useState<VariableAdjustments>(data.settings.variable);
+  const dirty = JSON.stringify(adjustments) !== JSON.stringify(saved);
+
+  function save() {
+    startTransition(async () => {
+      const result = await saveProjectionSettings({
+        variable: adjustments,
+        scenarios: data.settings.scenarios,
+      });
+      if (result.ok) {
+        setSaved(adjustments);
+        toast.success("Ajustes del gasto variable guardados");
+        router.refresh();
+      } else {
+        toast.error(result.error);
+      }
+    });
+  }
 
   const result = useMemo(() => {
     const months = Number(horizon) || 12;
@@ -77,7 +102,7 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
       ...data.events.filter((event) => event.date <= to),
       ...variableEvents({
         spending: data.variable,
-        adjustments: NO_ADJUSTMENTS,
+        adjustments,
         from: data.from,
         to,
         today: data.today,
@@ -94,7 +119,7 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
         data.today,
       ),
     });
-  }, [data, horizon]);
+  }, [data, horizon, adjustments]);
 
   const lastMonth = result.months[result.months.length - 1];
   const debtToday = data.debtLines.reduce(
@@ -124,6 +149,11 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
 
   return (
     <div className="flex flex-col gap-4">
+      {data.settingsWarning ? (
+        <p className="rounded border border-warning/20 bg-warning/5 px-3 py-2 text-xs text-warning">
+          {data.settingsWarning}
+        </p>
+      ) : null}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat
           label="Saldo al final"
@@ -365,63 +395,15 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Gasto variable por categoría</CardTitle>
-          {data.variable.windowDays > 0 ? (
-            <p className="mt-1 text-xs text-muted-foreground">
-              Promedio de {data.variable.windowDays} días (desde{" "}
-              {formatDate(data.variable.windowStart ?? "", "d MMM")})
-            </p>
-          ) : null}
-        </CardHeader>
-        <CardContent>
-          {data.variable.windowDays === 0 ? (
-            <p className="rounded border border-warning/20 bg-warning/5 px-3 py-2 text-xs text-warning">
-              Todavía no hay gastos para calcular el promedio.
-            </p>
-          ) : data.variable.windowDays < 30 ? (
-            <p className="rounded border border-warning/20 bg-warning/5 px-3 py-2 text-xs text-warning">
-              Hay menos de 30 días de historial: el promedio todavía es frágil.
-            </p>
-          ) : null}
-
-          {data.variable.categories.map((category) => (
-            <div
-              key={category.id}
-              className="flex items-center justify-between gap-3 border-b border-border/60 py-2 last:border-0"
-            >
-              <span className="flex items-center gap-2 text-sm">
-                <span
-                  className="h-2.5 w-2.5 rounded-full"
-                  style={{ background: category.color }}
-                />
-                {category.name}
-              </span>
-              <span className="text-right">
-                <span className="tabular text-sm">
-                  {formatMoney(categoryMonthly(category, NO_ADJUSTMENTS, 30))} /
-                  mes
-                </span>
-                <span className="block text-[10px] text-muted-foreground">
-                  este mes {formatMoney(category.spentThisMonth)}
-                </span>
-              </span>
-            </div>
-          ))}
-
-          {data.variable.installments.windowTotal > 0 ? (
-            <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
-              Ya se descontaron{" "}
-              {formatMoney(data.variable.installments.windowTotal)} de compras
-              con tarjeta que son deudas a cuotas: sus cuotas salen en Cuotas.
-            </p>
-          ) : null}
-          <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
-            Es consumo: incluye lo que pagas con tarjeta.
-          </p>
-        </CardContent>
-      </Card>
+      <VariableEditor
+        spending={data.variable}
+        value={adjustments}
+        onChange={setAdjustments}
+        dirty={dirty}
+        pending={pending}
+        onSave={save}
+        onDiscard={() => setAdjustments(saved)}
+      />
     </div>
   );
 }
