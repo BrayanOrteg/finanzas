@@ -58,6 +58,11 @@ import {
 import { nextReserveDate, reserveIsOpen } from "@/lib/finance/reserves";
 import { wishlistPlanOutflows, type WishlistPlanItem } from "@/lib/finance/wishlist";
 import {
+  PROJECTION_SETTINGS_KEY,
+  parseProjectionSettings,
+  type ProjectionSettings,
+} from "@/lib/projection-settings";
+import {
   openInstallments,
   scheduleObligation,
   shareCharged,
@@ -2063,6 +2068,49 @@ export function getVariableSpending(
   };
 }
 
+/**
+ * Ajustes guardados de la proyección, sin las referencias a datos que ya no
+ * existen (una categoría borrada, una deuda saldada, una entrada de Familia
+ * cobrada). Si el JSON no se puede leer, valores por defecto y un aviso.
+ */
+export function getProjectionSettings(): { settings: ProjectionSettings; warning: string | null } {
+  const { settings, warning } = parseProjectionSettings(getSetting(PROJECTION_SETTINGS_KEY, ""));
+  const ids = (sql: string) => new Set(all<{ id: number }>(sql).map((row) => row.id));
+  const categories = ids("SELECT id FROM categories");
+  const debts = ids("SELECT id FROM debts WHERE active = 1");
+  const cards = ids("SELECT id FROM accounts WHERE type = 'credit_card' AND archived = 0");
+  const receivables = ids(
+    "SELECT id FROM family_entries WHERE direction = 'they_owe_me' AND status != 'settled'",
+  );
+  const byCategory = settings.variable.byCategory.filter(
+    (item) => item.categoryId === 0 || categories.has(item.categoryId),
+  );
+  const scenarios = settings.scenarios.filter((scenario) => {
+    switch (scenario.type) {
+      case "extra_payment":
+        return debts.has(scenario.debtId);
+      case "card_purchase":
+        return cards.has(scenario.cardId);
+      case "receivable":
+        return scenario.familyEntryId == null || receivables.has(scenario.familyEntryId);
+      default:
+        return true;
+    }
+  });
+  const dropped =
+    settings.variable.byCategory.length - byCategory.length + settings.scenarios.length - scenarios.length;
+  return {
+    settings: { variable: { ...settings.variable, byCategory }, scenarios },
+    warning:
+      warning ??
+      (dropped > 0
+        ? dropped === 1
+          ? "Se ignoró 1 ajuste que apuntaba a datos que ya no existen."
+          : `Se ignoraron ${dropped} ajustes que apuntaban a datos que ya no existen.`
+        : null),
+  };
+}
+
 export type ProjectionData = {
   today: string;
   /** Primer día del recorrido: mañana. */
@@ -2091,6 +2139,10 @@ export type ProjectionData = {
     dueDate: string | null;
   }>;
   capacity: { netIncome: number; existingInstallments: number; dtiLimit: number };
+  /** Ajustes del variable y escenarios guardados. */
+  settings: ProjectionSettings;
+  /** Aviso si lo guardado no se pudo leer o apuntaba a datos borrados. */
+  settingsWarning: string | null;
 };
 
 /** Primer día `day` desde `from` (incluido). */
@@ -2269,6 +2321,7 @@ export function getProjectionData(base: PlanningBase = planningBase()): Projecti
   }
 
   events.sort((a, b) => a.date.localeCompare(b.date) || a.label.localeCompare(b.label));
+  const saved = getProjectionSettings();
 
   return {
     today,
@@ -2285,6 +2338,8 @@ export function getProjectionData(base: PlanningBase = planningBase()): Projecti
       existingInstallments: debt.totalPayment,
       dtiLimit: Number(settings.dti_limit || 30),
     },
+    settings: saved.settings,
+    settingsWarning: saved.warning,
   };
 }
 

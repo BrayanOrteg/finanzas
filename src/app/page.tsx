@@ -7,7 +7,6 @@ import {
   getPrimaReceipts,
 } from "@/lib/queries";
 import {
-  NO_ADJUSTMENTS,
   buildCashflowProjection,
   debtBalanceByMonth,
   monthEnd,
@@ -80,7 +79,7 @@ export default async function DashboardPage({
       ...base.events.filter((event) => event.date <= projectionTo),
       ...variableEvents({
         spending: base.variable,
-        adjustments: NO_ADJUSTMENTS,
+        adjustments: base.settings.variable,
         from: base.from,
         to: projectionTo,
         today: base.today,
@@ -280,7 +279,7 @@ export default async function DashboardPage({
             <div>
               <CardTitle>Proyección a 6 meses</CardTitle>
               <p className="mt-1 text-xs text-muted-foreground">
-                Saldo líquido al cierre de cada mes, con tu gasto variable promedio
+                Saldo líquido al cierre de cada mes, con tu gasto variable y sus ajustes
               </p>
             </div>
             <Badge tone="positive">
