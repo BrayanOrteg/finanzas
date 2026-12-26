@@ -27,7 +27,17 @@ export const variableAdjustmentsSchema = z.object({
     ),
 });
 
-const base = { id: z.string().min(1).max(64), active: z.boolean().default(true) };
+const base = {
+  id: z.string().min(1).max(64),
+  active: z.boolean().default(true),
+  /** Nombre que sale en la lista y en la leyenda del gráfico. */
+  title: z.string().trim().max(40).optional(),
+  /** Color de su línea en el gráfico (#rrggbb). */
+  color: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/)
+    .optional(),
+};
 
 export const scenarioSchema = z.discriminatedUnion("type", [
   z.object({ ...base, type: z.literal("salary"), from: month, monthly: positiveCents }),
@@ -65,7 +75,7 @@ export const scenarioSchema = z.discriminatedUnion("type", [
     month,
     repayMonth: month,
     installments: z.number().int().min(1).max(60),
-  }),
+  }).refine((item) => item.repayMonth >= item.month, "La devolución no puede ser antes del préstamo"),
   z.object({
     ...base,
     type: z.literal("receivable"),
@@ -73,17 +83,85 @@ export const scenarioSchema = z.discriminatedUnion("type", [
     amount: positiveCents.nullable(),
     month: month.nullable(),
     allDated: z.boolean(),
-  }),
+  }).refine(
+    (item) =>
+      item.allDated || (item.month !== null && (item.familyEntryId !== null || item.amount !== null)),
+    "Falta qué cobro y en qué mes",
+  ),
 ]);
 
 export const projectionSettingsSchema = z.object({
   variable: variableAdjustmentsSchema.default({ globalPct: 0, byCategory: [] }),
-  scenarios: z.array(scenarioSchema).max(50).default([]),
+  scenarios: z
+    .array(scenarioSchema)
+    .max(50)
+    .default([])
+    .refine((items) => {
+      const debts = items.flatMap((item) => (item.type === "extra_payment" ? [item.debtId] : []));
+      return new Set(debts).size === debts.length;
+    }, "Una deuda tiene dos abonos extra")
+    .refine((items) => new Set(items.map((item) => item.id)).size === items.length, "Ids repetidos"),
 });
 
 export type ProjectionScenario = z.infer<typeof scenarioSchema>;
 export type ProjectionSettings = z.infer<typeof projectionSettingsSchema>;
 export type ProjectionSettingsInput = z.input<typeof projectionSettingsSchema>;
+
+export const SCENARIO_TYPE_LABELS: Record<ProjectionScenario["type"], string> = {
+  salary: "Cambio de sueldo",
+  oneoff: "Gasto o ingreso puntual",
+  loan: "Préstamo nuevo",
+  card_purchase: "Compra a cuotas con tarjeta",
+  extra_payment: "Abono extra a una deuda",
+  lend: "Presto plata",
+  receivable: "Plata que me deben",
+};
+
+/** Colores para las líneas de los escenarios: contrastan con el saldo (verde) y la deuda (rojo). */
+export const SCENARIO_COLORS = [
+  "#c9a227",
+  "#4f8fd6",
+  "#b46cd6",
+  "#d9822b",
+  "#e06c9f",
+  "#8fbf4a",
+  "#46b3c9",
+  "#d6c7a1",
+] as const;
+
+/** Nombre del escenario: el que le pusiste, o el del movimiento, o el tipo. */
+export function scenarioTitle(scenario: ProjectionScenario): string {
+  if (scenario.title) return scenario.title;
+  if (scenario.type === "oneoff") return scenario.name;
+  return SCENARIO_TYPE_LABELS[scenario.type];
+}
+
+/** Color del escenario: el elegido, o uno de la paleta según su posición. */
+export function scenarioColor(scenario: ProjectionScenario, index: number): string {
+  return scenario.color ?? SCENARIO_COLORS[index % SCENARIO_COLORS.length];
+}
+
+/** Primer color de la paleta que todavía no usa ningún escenario. */
+export function nextScenarioColor(scenarios: ProjectionScenario[]): string {
+  const used = new Set(scenarios.map((item, index) => scenarioColor(item, index).toLowerCase()));
+  return SCENARIO_COLORS.find((color) => !used.has(color)) ?? SCENARIO_COLORS[scenarios.length % SCENARIO_COLORS.length];
+}
+
+/** Meses que usa un escenario: no se puede guardar si alguno ya pasó. */
+export function scenarioMonths(scenario: ProjectionScenario): string[] {
+  switch (scenario.type) {
+    case "salary":
+      return [scenario.from];
+    case "lend":
+      return [scenario.month, scenario.repayMonth];
+    case "receivable":
+      return scenario.allDated || !scenario.month ? [] : [scenario.month];
+    case "extra_payment":
+      return [];
+    default:
+      return [scenario.month];
+  }
+}
 
 export const DEFAULT_PROJECTION_SETTINGS: ProjectionSettings = {
   variable: { globalPct: 0, byCategory: [] },

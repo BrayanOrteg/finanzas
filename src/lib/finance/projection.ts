@@ -266,10 +266,18 @@ export type DebtLine = {
   balanceToday: number;
   /** Fracción tuya del cronograma (0–1). */
   fraction: number;
-  /** Cronograma: saldo después de cada cuota. Vacío = el saldo no cambia. */
+  /**
+   * Cronograma: saldo después de cada cuota y lo que baja en ella (capital más
+   * abono). Vacío = el saldo no cambia.
+   */
   rows: Array<{ date: string; balance: number; principal: number }>;
   /** Para un saldo sin cronograma: deja de contar después de esta fecha. */
   until?: string | null;
+  /**
+   * Deuda que todavía no existe (escenario): 0 antes de esta fecha y desde ahí
+   * el saldo del cronograma × fracción.
+   */
+  since?: string | null;
 };
 
 /** Saldo del cronograma a una fecha: el de la última cuota hasta ese día. */
@@ -297,6 +305,10 @@ export function debtBalanceByMonth(
     const end = monthEnd(month);
     let total = 0;
     for (const line of lines) {
+      if (line.since) {
+        if (end >= line.since) total += Math.round(scheduledBalance(line.rows, end) * line.fraction);
+        continue;
+      }
       if (line.rows.length === 0) {
         if (!line.until || end < line.until) total += line.balanceToday;
         continue;

@@ -57,6 +57,7 @@ import {
 } from "@/lib/finance/projection";
 import { nextReserveDate, reserveIsOpen } from "@/lib/finance/reserves";
 import { wishlistPlanOutflows, type WishlistPlanItem } from "@/lib/finance/wishlist";
+import type { ScenarioCard, ScenarioDebt } from "@/lib/finance/scenarios";
 import {
   PROJECTION_SETTINGS_KEY,
   parseProjectionSettings,
@@ -2139,6 +2140,12 @@ export type ProjectionData = {
     dueDate: string | null;
   }>;
   capacity: { netIncome: number; existingInstallments: number; dtiLimit: number };
+  /** Lo que necesitan los escenarios ("Ingreso mensual" de Ajustes, deudas y tarjetas). */
+  scenarioInputs: {
+    monthlyIncome: number;
+    debts: ScenarioDebt[];
+    cards: ScenarioCard[];
+  };
   /** Ajustes del variable y escenarios guardados. */
   settings: ProjectionSettings;
   /** Aviso si lo guardado no se pudo leer o apuntaba a datos borrados. */
@@ -2296,9 +2303,21 @@ export function getProjectionData(base: PlanningBase = planningBase()): Projecti
   }
 
   const debts: ProjectionData["debts"] = [];
+  const scenarioDebts: ScenarioDebt[] = [];
   for (const item of debt.overview.items) {
     if (item.currentBalance <= 0) continue;
     const fraction = debtUserFraction(item);
+    scenarioDebts.push({
+      id: item.id,
+      name: item.name,
+      fraction,
+      currentBalance: item.currentBalance,
+      myBalance: item.myBalance,
+      monthlyPayment: item.schedule.monthlyPayment,
+      scheduleInput: item.scheduleInput,
+      rows: item.schedule.rows,
+      paidFractions: [...item.paidFractions.entries()],
+    });
     debts.push({
       id: item.id,
       name: item.name,
@@ -2315,7 +2334,7 @@ export function getProjectionData(base: PlanningBase = planningBase()): Projecti
       rows: item.schedule.rows.map((row) => ({
         date: row.date,
         balance: row.balance,
-        principal: row.principal,
+        principal: row.principal + row.extra,
       })),
     });
   }
@@ -2337,6 +2356,18 @@ export function getProjectionData(base: PlanningBase = planningBase()): Projecti
       netIncome: getMonthlyAverages(3).income || Number(settings.monthly_income || 0),
       existingInstallments: debt.totalPayment,
       dtiLimit: Number(settings.dti_limit || 30),
+    },
+    scenarioInputs: {
+      monthlyIncome: Number(settings.monthly_income || 0),
+      debts: scenarioDebts,
+      cards: [...accountsById.values()]
+        .filter((account) => account.type === "credit_card")
+        .map((account) => ({
+          id: account.id,
+          name: account.name,
+          statementDay: account.statement_day ?? 15,
+          paymentDay: account.payment_day ?? 5,
+        })),
     },
     settings: saved.settings,
     settingsWarning: saved.warning,

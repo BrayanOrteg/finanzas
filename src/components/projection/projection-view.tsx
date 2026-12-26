@@ -5,6 +5,17 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { saveProjectionSettings } from "@/lib/actions/projection";
 import { VariableEditor } from "@/components/projection/variable-editor";
+import {
+  ScenarioEditor,
+  type ScenarioChange,
+  type ScenarioDraft,
+} from "@/components/projection/scenario-editor";
+import { applyScenarios, type ScenarioContext } from "@/lib/finance/scenarios";
+import {
+  scenarioColor,
+  scenarioTitle,
+  type ProjectionScenario,
+} from "@/lib/projection-settings";
 import { ChevronDown, ChevronRight, TrendingUp } from "lucide-react";
 import type { ProjectionData } from "@/lib/queries";
 import {
@@ -20,7 +31,8 @@ import { addMonthsToKey, formatDate } from "@/lib/finance/dates";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { ProjectionChart } from "@/components/charts/projection-chart";
+import { Button } from "@/components/ui/button";
+import { ProjectionChart, type ProjectionSeries } from "@/components/charts/projection-chart";
 import { MinimumHint, MonthBreakdown } from "@/components/projection/month-breakdown";
 import {
   Table,
@@ -78,12 +90,40 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
   const [saved, setSaved] = useState<VariableAdjustments>(data.settings.variable);
   const [adjustments, setAdjustments] = useState<VariableAdjustments>(data.settings.variable);
   const dirty = JSON.stringify(adjustments) !== JSON.stringify(saved);
+  const [scenarios, setScenarios] = useState<ProjectionScenario[]>(data.settings.scenarios);
+  const [draft, setDraft] = useState<ScenarioDraft | null>(null);
+
+  // Los escenarios se guardan al crearlos, activarlos o borrarlos (con el
+  // variable guardado, no con el que se está editando).
+  function changeScenarios(change: ScenarioChange) {
+    const previous = scenarios;
+    const next =
+      change.kind === "add"
+        ? [...scenarios, change.scenario]
+        : change.kind === "toggle"
+          ? scenarios.map((item) => (item.id === change.id ? { ...item, active: !item.active } : item))
+          : change.kind === "update"
+            ? scenarios.map((item) => (item.id === change.id ? { ...item, ...change.patch } : item))
+            : scenarios.filter((item) => item.id !== change.id);
+    setScenarios(next);
+    startTransition(async () => {
+      const result = await saveProjectionSettings({ variable: saved, scenarios: next });
+      if (result.ok) {
+        if (change.kind === "add") toast.success("Escenario agregado");
+        if (change.kind === "update") toast.success("Escenario actualizado");
+        router.refresh();
+      } else {
+        setScenarios(previous);
+        toast.error(result.error);
+      }
+    });
+  }
 
   function save() {
     startTransition(async () => {
       const result = await saveProjectionSettings({
         variable: adjustments,
-        scenarios: data.settings.scenarios,
+        scenarios,
       });
       if (result.ok) {
         setSaved(adjustments);
@@ -95,10 +135,26 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
     });
   }
 
-  const result = useMemo(() => {
+  // Los escenarios se calculan sobre los 24 meses: el horizonte solo recorta.
+  const applied = useMemo(() => {
+    const ctx: ScenarioContext = {
+      today: data.today,
+      from: data.from,
+      to: data.to,
+      baseEvents: data.events,
+      monthlyIncome: data.scenarioInputs.monthlyIncome,
+      debts: data.scenarioInputs.debts,
+      cards: data.scenarioInputs.cards,
+      receivables: data.receivables,
+    };
+    return { ctx, ...applyScenarios(scenarios, ctx, data.debtLines) };
+  }, [data, scenarios]);
+  const hasScenario = scenarios.some((item) => item.active);
+
+  const { result, scenarioResult, series, debtSeries } = useMemo(() => {
     const months = Number(horizon) || 12;
     const to = monthEnd(addMonthsToKey(data.today.slice(0, 7), months - 1));
-    const events = [
+    const base = [
       ...data.events.filter((event) => event.date <= to),
       ...variableEvents({
         spending: data.variable,
@@ -108,20 +164,63 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
         today: data.today,
       }),
     ];
-    return buildCashflowProjection({
-      liquid: data.liquid,
-      from: data.from,
-      to,
-      events,
-      debtBalanceByMonth: debtBalanceByMonth(
-        data.debtLines,
-        monthsOfRange(data.from, to),
-        data.today,
-      ),
-    });
-  }, [data, horizon, adjustments]);
+    const run = (events: typeof base, lines: typeof data.debtLines) =>
+      buildCashflowProjection({
+        liquid: data.liquid,
+        from: data.from,
+        to,
+        events,
+        debtBalanceByMonth: debtBalanceByMonth(lines, monthsOfRange(data.from, to), data.today),
+      });
+    const withScenarios = (extra: typeof applied) =>
+      run([...base, ...extra.events.filter((event) => event.date <= to)], extra.debtLines);
+    const baseResult = run(base, data.debtLines);
+    const combined = hasScenario ? withScenarios(applied) : null;
 
-  const lastMonth = result.months[result.months.length - 1];
+    // Una línea por escenario activo (la base con ese escenario solo), con su
+    // nombre y color; con varios, además la línea de todos juntos.
+    const active = scenarios
+      .map((scenario, index) => ({ scenario, color: scenarioColor(scenario, index) }))
+      .filter(({ scenario }) => scenario.active);
+    const lines: ProjectionSeries[] =
+      active.length === 1 && combined
+        ? [{ id: active[0].scenario.id, name: scenarioTitle(active[0].scenario), color: active[0].color, months: combined.months }]
+        : active.map(({ scenario, color }) => ({
+            id: scenario.id,
+            name: scenarioTitle(scenario),
+            color,
+            months: withScenarios({
+              ...applied,
+              ...applyScenarios([scenario], applied.ctx, data.debtLines),
+            }).months,
+          }));
+    if (active.length > 1 && combined) {
+      lines.push({ id: "all", name: "Todos juntos", color: "#e8e3d3", months: combined.months });
+    }
+    // La deuda con escenarios, solo si alguno la cambia.
+    const debtChanges =
+      combined?.months.some((month, index) => month.debtBalance !== baseResult.months[index]?.debtBalance) ?? false;
+    const debt: ProjectionSeries | null =
+      combined && debtChanges
+        ? active.length === 1
+          ? { id: "debt", name: `Deuda (${scenarioTitle(active[0].scenario)})`, color: active[0].color, months: combined.months }
+          : { id: "debt", name: "Deuda (todos juntos)", color: "#e8e3d3", months: combined.months }
+        : null;
+
+    return { result: baseResult, scenarioResult: combined, series: lines, debtSeries: debt };
+  }, [data, horizon, adjustments, applied, hasScenario, scenarios]);
+
+  // Con escenarios activos, las tarjetas y la tabla muestran el escenario y
+  // comparan con la base; el gráfico muestra los dos.
+  const shown = scenarioResult ?? result;
+  const lastMonth = shown.months[shown.months.length - 1];
+  const baseLast = result.months[result.months.length - 1];
+  const vsBase = (base: number) => (hasScenario ? ` · base ${formatMoney(base)}` : "");
+  const payoffOverride = new Map(
+    [...applied.outcomes.entries()]
+      .filter(([id]) => scenarios.find((item) => item.id === id)?.active)
+      .flatMap(([, outcome]) => (outcome.payoff ? [[outcome.payoff.debtId, outcome.payoff.payoffDate] as const] : [])),
+  );
   const debtToday = data.debtLines.reduce(
     (sum, line) => sum + line.balanceToday,
     0,
@@ -157,29 +256,34 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat
           label="Saldo al final"
-          value={formatMoney(result.finalBalance)}
-          sub={lastMonth?.label}
+          value={formatMoney(shown.finalBalance)}
+          sub={`${lastMonth?.label ?? ""}${vsBase(result.finalBalance)}`}
         />
         <Stat
           label="Día más apretado"
-          value={formatMoney(result.tightest.balance)}
-          tone={result.tightest.balance < 0 ? "negative" : "default"}
-          sub={formatDate(result.tightest.date, "d MMM yyyy")}
+          value={formatMoney(shown.tightest.balance)}
+          tone={shown.tightest.balance < 0 ? "negative" : "default"}
+          sub={`${shown.tightest.date <= data.today ? "hoy" : formatDate(shown.tightest.date, "d MMM yyyy")}${vsBase(result.tightest.balance)}`}
         />
         <Stat
           label="Primer día en negativo"
           value={
-            result.firstNegative
-              ? formatDate(result.firstNegative, "d MMM yyyy")
+            shown.firstNegative
+              ? formatDate(shown.firstNegative, "d MMM yyyy")
               : "Ninguno"
           }
-          tone={result.firstNegative ? "negative" : "positive"}
+          tone={shown.firstNegative ? "negative" : "positive"}
+          sub={
+            hasScenario
+              ? `base: ${result.firstNegative ? formatDate(result.firstNegative, "d MMM yyyy") : "ninguno"}`
+              : undefined
+          }
         />
         <Stat
           label="Deuda al final"
           value={formatMoney(lastMonth?.debtBalance ?? 0)}
           tone="negative"
-          sub={`hoy ${formatMoney(debtToday)}`}
+          sub={`hoy ${formatMoney(debtToday)}${vsBase(baseLast?.debtBalance ?? 0)}`}
         />
       </div>
 
@@ -204,7 +308,7 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
             </div>
           </CardHeader>
           <CardContent>
-            <ProjectionChart data={result.months} height={240} />
+            <ProjectionChart data={result.months} series={series} debtSeries={debtSeries} height={260} />
           </CardContent>
         </Card>
 
@@ -214,7 +318,7 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
               <CardTitle>Cuándo termina cada deuda</CardTitle>
             </CardHeader>
             <CardContent>
-              {sortedDebts.map((debt) => (
+              {sortedDebts.map((debt) => ({ ...debt, payoffDate: payoffOverride.get(debt.id) ?? debt.payoffDate, changed: payoffOverride.has(debt.id) })).map((debt) => (
                 <div
                   key={debt.id}
                   className="flex items-center justify-between gap-3 border-b border-border/60 py-2 last:border-0"
@@ -233,7 +337,7 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
                         ? "sin fecha"
                         : debt.payoffDate < data.today
                           ? `atrasada: debía terminar en ${formatDate(debt.payoffDate, "MMM yyyy")}`
-                          : `termina ${formatDate(debt.payoffDate, "MMM yyyy")}`}
+                          : `termina ${formatDate(debt.payoffDate, "MMM yyyy")}${debt.changed ? " con el abono" : ""}`}
                     </span>
                   </span>
                 </div>
@@ -274,18 +378,43 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
                   </div>
                 ))}
                 <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
-                  No entra en la proyección: si esperas ese cobro, pronto podrás
-                  agregarlo como escenario.
+                  No entra en la base. Si esperas ese cobro, agrégalo como escenario.
                 </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="mt-2"
+                  onClick={() => {
+                    setDraft({ type: "receivable", receivable: "all" });
+                    document.getElementById("escenarios")?.scrollIntoView({ behavior: "smooth" });
+                  }}
+                >
+                  Simular estos cobros
+                </Button>
               </CardContent>
             </Card>
           ) : null}
         </div>
       </div>
 
+      <div id="escenarios" className="scroll-mt-20">
+      <ScenarioEditor
+        scenarios={scenarios}
+        outcomes={applied.outcomes}
+        debts={data.scenarioInputs.debts}
+        cards={data.scenarioInputs.cards}
+        receivables={data.receivables}
+        monthlyIncome={data.scenarioInputs.monthlyIncome}
+        currentMonth={data.today.slice(0, 7)}
+        pending={pending}
+        draft={draft}
+        onChange={changeScenarios}
+      />
+      </div>
+
       <Card>
         <CardHeader>
-          <CardTitle>Mes a mes</CardTitle>
+          <CardTitle>{hasScenario ? "Mes a mes (con escenarios)" : "Mes a mes"}</CardTitle>
         </CardHeader>
         <CardContent>
           <div className="overflow-x-auto rounded-xl border border-border">
@@ -300,6 +429,7 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
                   <TableHead className="text-right">Tarjeta</TableHead>
                   <TableHead className="text-right">Familia</TableHead>
                   <TableHead className="text-right">Plan</TableHead>
+                  {hasScenario ? <TableHead className="text-right">Escenarios</TableHead> : null}
                   <TableHead className="text-right">Saldo al cierre</TableHead>
                   <TableHead className="text-right">
                     <MinimumHint />
@@ -308,7 +438,7 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {result.months.map((month) => (
+                {shown.months.map((month) => (
                   <Fragment key={month.month}>
                     <TableRow
                       className="cursor-pointer"
@@ -363,6 +493,13 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
                       >
                         {formatMoney(month.byGroup.plan, { compact: true })}
                       </TableCell>
+                      {hasScenario ? (
+                        <TableCell
+                          className={`tabular text-right text-[11px] ${amountColor(month.byGroup.scenario)}`}
+                        >
+                          {formatMoney(month.byGroup.scenario, { compact: true })}
+                        </TableCell>
+                      ) : null}
                       <TableCell className="tabular text-right text-[11px] font-medium">
                         {formatMoney(month.closing, { compact: true })}
                       </TableCell>
@@ -382,7 +519,7 @@ export function ProjectionView({ data }: { data: ProjectionData }) {
                     </TableRow>
                     {openMonth === month.month ? (
                       <TableRow className="hover:bg-transparent">
-                        <TableCell colSpan={11} className="bg-muted/20 p-0">
+                        <TableCell colSpan={hasScenario ? 12 : 11} className="bg-muted/20 p-0">
                           <MonthBreakdown month={month} />
                         </TableCell>
                       </TableRow>

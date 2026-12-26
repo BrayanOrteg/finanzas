@@ -103,3 +103,56 @@ test("las referencias a datos que ya no existen se descartan al leer", async () 
   assert.deepEqual(settings.scenarios.map((item) => item.id), ["4"]);
   assert.equal(warning, "Se ignoraron 4 ajustes que apuntaban a datos que ya no existen.");
 });
+
+test("escenarios: rechaza meses pasados, datos incompletos y dos abonos a la misma deuda", async () => {
+  const debt = makeDebt({ name: "Carro" });
+  const cases: Array<[string, unknown]> = [
+    ["mes pasado", { id: "a", type: "oneoff", month: "2026-11", amount: 5, name: "x", direction: "out" }],
+    ["devolución antes del préstamo", { id: "a", type: "lend", amount: 5, month: "2027-03", repayMonth: "2027-02", installments: 1 }],
+    ["cobro sin mes", { id: "a", type: "receivable", familyEntryId: null, amount: 5, month: null, allDated: false }],
+  ];
+  for (const [label, scenario] of cases) {
+    const result = await saveProjectionSettings({ scenarios: [scenario] } as never);
+    assert.equal(result.ok, false, label);
+  }
+  const twice = await saveProjectionSettings({
+    scenarios: [
+      { id: "a", type: "extra_payment", debtId: debt, monthly: 10 },
+      { id: "b", type: "extra_payment", debtId: debt, monthly: 20 },
+    ],
+  });
+  assert.equal(twice.ok, false);
+});
+
+test("un escenario ya guardado se puede activar o desactivar aunque su mes ya pasó", async () => {
+  const scenario = { id: "a", active: true, type: "oneoff" as const, month: "2026-12", amount: 5, name: "x", direction: "out" as const };
+  assert.equal((await saveProjectionSettings({ scenarios: [scenario] })).ok, true);
+  setToday("2027-02-10");
+  assert.equal((await saveProjectionSettings({ scenarios: [{ ...scenario, active: false }] })).ok, true);
+  const edited = await saveProjectionSettings({ scenarios: [{ ...scenario, amount: 6 }] });
+  assert.deepEqual(edited, { ok: false, error: "Un escenario no puede empezar en un mes que ya pasó" });
+});
+
+test("escenarios con nombre y color: se guardan, un color inválido se rechaza y renombrar uno viejo se permite", async () => {
+  const scenario = {
+    id: "a",
+    active: true,
+    title: "Moto nueva",
+    color: "#4f8fd6",
+    type: "loan" as const,
+    amount: 5,
+    rateEa: 20,
+    termMonths: 12,
+    month: "2026-12",
+    paymentDay: 5,
+  };
+  assert.equal((await saveProjectionSettings({ scenarios: [scenario] })).ok, true);
+  assert.deepEqual(getProjectionSettings().settings.scenarios[0], scenario);
+  assert.equal((await saveProjectionSettings({ scenarios: [{ ...scenario, color: "azul" }] })).ok, false);
+  assert.equal((await saveProjectionSettings({ scenarios: [{ ...scenario, title: "x".repeat(41) }] })).ok, false);
+  setToday("2027-03-01");
+  assert.equal(
+    (await saveProjectionSettings({ scenarios: [{ ...scenario, title: "Moto", color: "#b46cd6" }] })).ok,
+    true,
+  );
+});

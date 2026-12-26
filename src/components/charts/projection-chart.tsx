@@ -5,6 +5,7 @@ import {
   Area,
   AreaChart,
   CartesianGrid,
+  Legend,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -31,27 +32,44 @@ function TooltipCard({ active, payload, label }: any) {
   );
 }
 
+/** Una línea extra del gráfico: el saldo (o la deuda) con uno o varios escenarios. */
+export type ProjectionSeries = {
+  id: string;
+  name: string;
+  color: string;
+  months: ProjectionMonth[];
+};
+
 /**
- * Saldo líquido al cierre de cada mes y deuda. Con `scenario`, dibuja también
- * el saldo y la deuda del escenario para compararlos con la base.
+ * Saldo líquido al cierre de cada mes y deuda. `series` agrega una línea de
+ * saldo por escenario (con su nombre y color en la leyenda) y `debtSeries` la
+ * deuda con los escenarios, para compararlos con la base.
  */
 export function ProjectionChart({
   data,
-  scenario = null,
+  series = [],
+  debtSeries = null,
   height = 220,
 }: {
   data: ProjectionMonth[];
-  scenario?: ProjectionMonth[] | null;
+  series?: ProjectionSeries[];
+  debtSeries?: ProjectionSeries | null;
   height?: number;
 }) {
   const gradientId = `liquid-${useId().replace(/:/g, "")}`;
-  const rows = data.map((month, index) => ({
-    label: month.label,
-    closing: month.closing,
-    debtBalance: month.debtBalance,
-    scenarioClosing: scenario?.[index]?.closing,
-    scenarioDebt: scenario?.[index]?.debtBalance,
-  }));
+  const compare = series.length > 0;
+  const rows = data.map((month, index) => {
+    const row: Record<string, string | number | undefined> = {
+      label: month.label,
+      closing: month.closing,
+      debtBalance: month.debtBalance,
+      scenarioDebt: debtSeries?.months[index]?.debtBalance,
+    };
+    series.forEach((item, position) => {
+      row[`s${position}`] = item.months[index]?.closing;
+    });
+    return row;
+  });
   return (
     <div style={{ height }} className="w-full">
       <ResponsiveContainer width="100%" height="100%">
@@ -81,7 +99,7 @@ export function ProjectionChart({
           <Area
             type="monotone"
             dataKey="closing"
-            name={scenario ? "Saldo (base)" : "Saldo líquido"}
+            name={compare ? "Saldo (base)" : "Saldo líquido"}
             stroke="#3e7d70"
             strokeWidth={2}
             fill={`url(#${gradientId})`}
@@ -89,33 +107,41 @@ export function ProjectionChart({
           <Area
             type="monotone"
             dataKey="debtBalance"
-            name={scenario ? "Deuda (base)" : "Deuda"}
+            name={compare ? "Deuda (base)" : "Deuda"}
             stroke="#c1272d"
             strokeWidth={1.5}
             strokeDasharray="4 4"
             fill="transparent"
           />
-          {scenario ? (
+          {series.map((item, position) => (
             <Area
+              key={item.id}
               type="monotone"
-              dataKey="scenarioClosing"
-              name="Saldo (escenario)"
-              stroke="#c9a227"
+              dataKey={`s${position}`}
+              name={item.name}
+              stroke={item.color}
               strokeWidth={2}
               fill="transparent"
             />
-          ) : null}
-          {scenario ? (
+          ))}
+          {debtSeries ? (
             <Area
               type="monotone"
               dataKey="scenarioDebt"
-              name="Deuda (escenario)"
-              stroke="#d9822b"
+              name={debtSeries.name}
+              stroke={debtSeries.color}
               strokeWidth={1.5}
               strokeDasharray="2 3"
               fill="transparent"
             />
           ) : null}
+          <Legend
+            verticalAlign="bottom"
+            height={compare ? 36 : 24}
+            iconType="plainline"
+            itemSorter={null}
+            wrapperStyle={{ fontSize: 10, color: "#8f8a7a" }}
+          />
         </AreaChart>
       </ResponsiveContainer>
     </div>
