@@ -10,7 +10,7 @@ una base de datos SQLite en `data/finanzas.db`, sin nube, sin cuentas y sin tele
 ## Qué incluye
 
 - **Resumen**: ingresos, gastos, flujo del mes, presupuesto vs. real, panorama de deudas,
-  saldo familiar y proyección a 12 meses. Incluye el dinero libre hasta el próximo pago de
+  saldo familiar y proyección a 6 meses. Incluye el dinero libre hasta el próximo pago de
   nómina y la lista de los próximos pagos con fecha. En *Dinero disponible* hay un
   **"ver desglose"** que muestra el saldo de cada cuenta y las obligaciones que restan hasta
   la nómina.
@@ -45,7 +45,8 @@ una base de datos SQLite en `data/finanzas.db`, sin nube, sin cuentas y sin tele
   descontarla"): desde su fecha se resta de lo disponible, del calendario y del plan, pero el
   saldo de la cuenta no cambia. "Lo usé" registra el gasto por lo que de verdad salió (lo que
   sobre queda libre) y "Liberar" devuelve la plata sin gasto. Mientras uno siga abierto no se
-  aparta otro, aunque pasen meses, y las proyecciones cuentan solo ese.
+  aparta otro, aunque pasen meses, y el calendario y el plan cuentan solo ese. La Proyección
+  cuenta además cada periodo siguiente como gasto en su fecha.
 - **Deudas**: amortización francesa con tasa EA (27,9 % por defecto), cuota, intereses,
   abonos extra, fecha de liberación y simulador de pago *avalancha* vs. *bola de nieve*. Puedes registrar una deuda
   **ya en curso**: escribe el capital original, el plazo total y las **cuotas ya pagadas**; la
@@ -55,9 +56,10 @@ una base de datos SQLite en `data/finanzas.db`, sin nube, sin cuentas y sin tele
 - **Capacidad**: cuánto puedes endeudarte según tu ingreso, cuotas actuales y DTI máximo,
   con prueba de estrés. La tarjeta del dashboard usa la misma tasa por defecto que la
   calculadora (27,9 % EA, `DEFAULT_DEBT_RATE_EA`).
-- **Proyección**: escenarios conservador/base/optimista con crecimiento de ingresos y gastos.
-  El ingreso de cada mes sale de tus recurrentes, igual que el calendario (sin la prima); si no
-  hay regla del sueldo, usa tu promedio de 3 meses. El gasto siempre es ese promedio.
+- **Proyección**: tu saldo día a día, de 3 a 24 meses, con los mismos eventos del calendario
+  (sueldo, prima, recurrentes, cuotas reales) más lo que debes a la familia, el plan de compras,
+  el saldo de tarjeta sin cuotas y tu gasto variable promedio por categoría. Muestra el día más
+  apretado y el primer día en negativo. Ver [Proyección](#proyección).
 - **Prestaciones**: prima de servicios (proporcional a tu tiempo trabajado, con tu fecha de
   ingreso) y cesantías acumuladas. Los pagos de prima entran al calendario, al flujo de caja y a las
   proyecciones del plan de compras; las cesantías se ven aparte y no tocan tu liquidez.
@@ -377,7 +379,7 @@ Cómo se refleja:
 | Deudas → *Tu deuda* | Tu parte (banco − partes de terceros), con el total del banco y cuánto te deben |
 | Tarjeta | Su saldo real del banco, sin cambios |
 | Familia | *Me deben* por persona, con la tabla **Deudas compartidas** (su parte, pagado, pendiente) |
-| Proyección | Usa tu parte de la deuda y de la cuota (también en el resumen) |
+| Proyección | Usa tu parte de la deuda y de la cuota, en su fecha real (también en el resumen) |
 
 La cuota de tu parte sigue el cronograma (vence o la marcas como pagada); la parte ajena
 **solo baja con plata que llegó a la tarjeta** (un pago suyo o un adelanto tuyo). Que la cuota
@@ -550,6 +552,51 @@ ese saldo **te corresponde**:
 El saldo del banco no cambia y el aviso **sigue apareciendo** (la plata sigue sin mapear). Solo
 cambia cuánto suma a *Tu deuda* y a la proyección. Si después detallas esas compras como deudas,
 la marca deja de aplicar.
+
+## Proyección
+
+`/proyeccion` recorre tu saldo **día a día** desde el saldo líquido de hoy hasta el final del
+horizonte (de 3 a 24 meses) y lo agrupa por mes. Cada mes muestra el saldo al cierre y el
+**mínimo del mes**: un mes que cierra en positivo puede tener días en negativo antes del sueldo.
+Cada fila se abre y muestra el desglose del mes: saldo al empezar, ingresos y "plata del mes"
+(saldo + ingresos), los **gastos seguros** (fijos, cuotas y tarjeta) con su total, los **posibles**
+(familia, plan y gasto variable, que pueden cambiar) con su total, y el saldo al cierre. Al lado,
+"Cómo se llega al mínimo": lo que entra y sale desde el día 1 hasta el día del saldo más bajo.
+
+Qué entra (`getProjectionData` en `src/lib/queries.ts`, motor en `src/lib/finance/projection.ts`):
+
+- **Los eventos del calendario** con sus reglas: sueldo (uno o dos pagos, con auxilios), prima,
+  ingresos y gastos recurrentes, pausas, fechas de fin y tu parte de cada cuota en su fecha real.
+- **Lo vencido de este mes y sin pagar** (una cuota sin marcar, un recurrente que no se registró)
+  sale mañana como "Pendiente": el saldo de hoy todavía no lo descuenta.
+- **Apartados**: el vigente y cada periodo siguiente.
+- **Familia**: lo que debes, en su fecha; sin fecha (o vencido), mañana. Lo que **te deben no
+  entra**: se lista aparte, porque esa plata puede no llegar. La base es conservadora a propósito.
+- **Plan de compras**: las compras planeadas con las mismas cuotas del Plan de compras
+  (`wishlistPlanOutflows`, con el ciclo de la tarjeta). Sin fecha objetivo, mañana.
+- **Saldo de tarjeta sin cuotas** (`unmodeled` de Deudas): se paga una vez, en la próxima fecha de
+  pago de esa tarjeta, y ahí baja la línea de deuda.
+- **Gasto variable**, un evento por día (abajo).
+
+**Gasto variable.** Es **consumo**, incluida la tarjeta: excepción declarada a la regla del
+bolsillo, porque en la proyección el pago de la tarjeta no es un evento. Cuenta los gastos
+contados que no vienen de una regla, ni de un pago en lote, ni son la parte de otra persona, ni
+están enlazados a una compra del plan. El promedio es una **tasa diaria por categoría** sobre los
+días observados (hasta 90; la pantalla avisa con menos de 30). En el mes en curso entra solo lo
+que falta: por categoría, `máx(0, promedio del mes − lo ya gastado)`, repartido en los días que
+quedan.
+
+**Una compra a cuotas con tarjeta no se cuenta dos veces.** Es un gasto de la tarjeta y además
+una deuda cuyas cuotas ya salen en Cuotas. Por tarjeta y mes se resta del variable el capital de
+las deudas que viven dentro de ese saldo y nacieron ese mes (sin pasar de lo gastado), repartido
+entre las categorías de esa tarjeta y mes en proporción a lo gastado. Las deudas que salieron de
+una compra del plan no se restan: su gasto ya se excluyó por el enlace.
+
+**La deuda** al cierre de cada mes parte de tu saldo real de hoy y le resta lo que el cronograma
+amortiza hasta ese día (por tu fracción). Una deuda 100 % de otra persona se muestra "De otro".
+
+El dashboard usa el mismo motor para "Proyección a 6 meses" (el mes en curso y 6 más), sin
+escenarios.
 
 ## API REST
 

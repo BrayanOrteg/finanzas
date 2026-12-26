@@ -573,13 +573,22 @@ export type WishlistPlanEvaluation = {
   finalProjection: WishlistProjection | null;
 };
 
-/** Evalúa el plan completo sumando todas las salidas por fecha. */
-export function evaluateWishlistPlan(
-  context: WishlistContext,
+/**
+ * Salidas del plan con sus fechas: de contado en la fecha objetivo y con tarjeta
+ * en las cuotas del ciclo real (compra → corte → pago) con la tasa de la compra.
+ * Sin fecha objetivo, la compra es hoy. Montos positivos. La usan el plan y la
+ * proyección, para que las dos vean las mismas cuotas.
+ */
+export function wishlistPlanOutflows(
   items: WishlistPlanItem[],
-): WishlistPlanEvaluation {
-  const freeThisMonth = context.freeThisMonth;
-  const outflows: Array<{ date: string; amount: number; label: string }> = [];
+  today: string,
+): {
+  outflows: Array<{ date: string; amount: number; label: string; itemId: number }>;
+  cashTotal: number;
+  cardTotal: number;
+  reservedTotal: number;
+} {
+  const outflows: Array<{ date: string; amount: number; label: string; itemId: number }> = [];
   let cashTotal = 0;
   let cardTotal = 0;
   let reservedTotal = 0;
@@ -593,7 +602,7 @@ export function evaluateWishlistPlan(
       const card = item.card;
       const schedule = buildCardSchedule({
         amount,
-        purchaseDate: item.targetDate || context.today,
+        purchaseDate: item.targetDate || today,
         statementDay: card?.statementDay ?? 15,
         paymentDay: card?.paymentDay ?? 5,
         installments: item.installments,
@@ -604,19 +613,27 @@ export function evaluateWishlistPlan(
           date: row.paymentDate,
           amount: row.amount,
           label: `${item.name} (cuota ${row.index})`,
+          itemId: item.id,
         });
       }
     } else {
       cashTotal += amount;
-      outflows.push({
-        date: item.targetDate || context.today,
-        amount,
-        label: item.name,
-      });
+      outflows.push({ date: item.targetDate || today, amount, label: item.name, itemId: item.id });
     }
   }
 
   outflows.sort((a, b) => a.date.localeCompare(b.date));
+  return { outflows, cashTotal, cardTotal, reservedTotal };
+}
+
+/** Evalúa el plan completo sumando todas las salidas por fecha. */
+export function evaluateWishlistPlan(
+  context: WishlistContext,
+  items: WishlistPlanItem[],
+): WishlistPlanEvaluation {
+  const freeThisMonth = context.freeThisMonth;
+  const { outflows, cashTotal, cardTotal, reservedTotal } = wishlistPlanOutflows(items, context.today);
+
   // Mismo motor que cada compra individual: saldo proyectado con fechas reales.
   const series = projectSeries(context, outflows);
   const minBalance = series.min.balance;

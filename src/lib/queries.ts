@@ -22,6 +22,8 @@ import {
 } from "@/lib/finance/amortization";
 import {
   addMonthsToKey,
+  advanceRecurring,
+  clampDayOfMonth,
   daysUntil,
   monthsBetween,
   isoAddDays,
@@ -45,6 +47,16 @@ import {
   type CashflowEvent,
 } from "@/lib/finance/calendar";
 import { scheduleInputFor, type CardCycle } from "@/lib/finance/card";
+import {
+  daysInclusive,
+  monthEnd,
+  toProjectionEvents,
+  type DebtLine,
+  type ProjectionEvent,
+  type VariableSpending,
+} from "@/lib/finance/projection";
+import { nextReserveDate, reserveIsOpen } from "@/lib/finance/reserves";
+import { wishlistPlanOutflows, type WishlistPlanItem } from "@/lib/finance/wishlist";
 import {
   openInstallments,
   scheduleObligation,
@@ -1923,6 +1935,360 @@ export function getUpcomingEvents(days = 35, sources = planningBase().sources) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Projection                                                          */
+/* ------------------------------------------------------------------ */
+
+/** Meses que carga la proyección, contando el actual. La pantalla recorta. */
+export const PROJECTION_MAX_MONTHS = 24;
+
+/**
+ * Gasto variable: el que no viene de una regla, ni de un pago en lote, ni es la
+ * parte de otra persona, ni una compra del plan (esas entran por su grupo). Es
+ * consumo: incluye la tarjeta, a diferencia de la regla del bolsillo, porque en
+ * la proyección el pago de la tarjeta no es un evento.
+ */
+const VARIABLE_SPENDING_SQL = `t.type = 'expense' AND ${COUNTED_SPENDING_SQL}
+  AND t.recurring_id IS NULL AND t.payment_batch_id IS NULL
+  AND t.id NOT IN (SELECT purchased_transaction_id FROM wishlist_items
+                   WHERE purchased_transaction_id IS NOT NULL)`;
+
+/** Hasta 90 días hacia atrás, o desde el primer movimiento si hay menos. */
+const VARIABLE_WINDOW_DAYS = 90;
+
+/**
+ * Tasa diaria del gasto variable por categoría en el periodo observado y lo ya
+ * gastado este mes, sin las compras con tarjeta que ya son deudas a cuotas.
+ */
+export function getVariableSpending(
+  today = todayISO(),
+  debtItems: DebtOverviewItem[] = getDebtOverview(today).items,
+): VariableSpending {
+  const first = one<{ date: string | null }>(
+    "SELECT MIN(date) AS date FROM transactions WHERE counted = 1 AND date <= ?",
+    [today],
+  )?.date;
+  if (!first) {
+    return { windowDays: 0, windowStart: null, categories: [], installments: { windowTotal: 0, thisMonth: 0 } };
+  }
+  const earliest = isoAddDays(today, -(VARIABLE_WINDOW_DAYS - 1));
+  const windowStart = first > earliest ? first : earliest;
+  const windowDays = daysInclusive(windowStart, today);
+  const month = today.slice(0, 7);
+
+  // Gasto por categoría, cuenta y mes: la resta de compras a cuotas se reparte
+  // dentro de cada tarjeta y mes, en proporción a lo gastado.
+  const rows = all<{
+    id: number;
+    name: string;
+    color: string;
+    account_id: number | null;
+    month: string;
+    spent: number;
+  }>(
+    `SELECT COALESCE(c.id, 0) AS id,
+            COALESCE(c.name, 'Sin categoría') AS name,
+            COALESCE(c.color, '#8f8a7a') AS color,
+            t.account_id, substr(t.date, 1, 7) AS month,
+            SUM(t.amount) AS spent
+     FROM transactions t
+     LEFT JOIN categories c ON c.id = t.category_id
+     WHERE ${VARIABLE_SPENDING_SQL} AND t.date BETWEEN ? AND ?
+     GROUP BY COALESCE(c.id, 0), t.account_id, substr(t.date, 1, 7)`,
+    [windowStart, today],
+  );
+
+  // Una compra a cuotas con tarjeta es un gasto de la tarjeta y además una deuda
+  // cuyas cuotas ya salen en el grupo de cuotas. Por tarjeta y mes se resta el
+  // capital de las deudas que viven dentro de ese saldo y nacieron ese mes, sin
+  // pasar de lo gastado. Las del plan no: su gasto ya se excluyó arriba.
+  const spentByAccountMonth = new Map<string, number>();
+  for (const row of rows) {
+    if (row.account_id == null) continue;
+    const key = `${row.account_id}|${row.month}`;
+    spentByAccountMonth.set(key, (spentByAccountMonth.get(key) ?? 0) + Number(row.spent));
+  }
+  const planDebtIds = new Set(
+    all<{ id: number }>(
+      "SELECT purchased_debt_id AS id FROM wishlist_items WHERE purchased_debt_id IS NOT NULL",
+    ).map((row) => row.id),
+  );
+  const principalByAccountMonth = new Map<string, number>();
+  for (const item of debtItems) {
+    if (item.counted || item.accountId == null || planDebtIds.has(item.id)) continue;
+    if (item.start_date < windowStart || item.start_date > today) continue;
+    const key = `${item.accountId}|${item.start_date.slice(0, 7)}`;
+    principalByAccountMonth.set(key, (principalByAccountMonth.get(key) ?? 0) + item.principal);
+  }
+  /** Parte del gasto de esa tarjeta y mes que NO es una compra a cuotas. */
+  const keepFactor = new Map<string, number>();
+  let installmentsTotal = 0;
+  let installmentsThisMonth = 0;
+  for (const [key, principal] of principalByAccountMonth) {
+    const spent = spentByAccountMonth.get(key) ?? 0;
+    const amount = Math.min(principal, spent);
+    if (spent > 0) keepFactor.set(key, 1 - amount / spent);
+    installmentsTotal += amount;
+    if (key.endsWith(`|${month}`)) installmentsThisMonth += amount;
+  }
+
+  const byCategory = new Map<number, VariableSpending["categories"][number] & { spent: number }>();
+  for (const row of rows) {
+    const factor = keepFactor.get(`${row.account_id}|${row.month}`) ?? 1;
+    const spent = Number(row.spent) * factor;
+    const current = byCategory.get(row.id) ?? {
+      id: row.id,
+      name: row.name,
+      color: row.color,
+      dailyRate: 0,
+      spentThisMonth: 0,
+      spent: 0,
+    };
+    current.spent += spent;
+    if (row.month === month) current.spentThisMonth += spent;
+    byCategory.set(row.id, current);
+  }
+
+  return {
+    windowDays,
+    windowStart,
+    categories: [...byCategory.values()]
+      .filter((category) => category.spent > 0)
+      .sort((a, b) => b.spent - a.spent)
+      .map(({ spent, ...category }) => ({
+        ...category,
+        dailyRate: spent / windowDays,
+        spentThisMonth: Math.round(category.spentThisMonth),
+      })),
+    installments: { windowTotal: installmentsTotal, thisMonth: installmentsThisMonth },
+  };
+}
+
+export type ProjectionData = {
+  today: string;
+  /** Primer día del recorrido: mañana. */
+  from: string;
+  /** Último día de los `PROJECTION_MAX_MONTHS` meses. */
+  to: string;
+  liquid: number;
+  /** Base sin gasto variable (ese lo arma el motor con los ajustes). */
+  events: ProjectionEvent[];
+  variable: VariableSpending;
+  debtLines: DebtLine[];
+  debts: Array<{
+    id: number;
+    name: string;
+    myBalance: number;
+    payoffDate: string | null;
+    /** 100 % de otra persona: no cuenta en tu flujo ("De otro"). */
+    fromOther: boolean;
+  }>;
+  /** Lo que te deben: no entra en la base, solo con el escenario. */
+  receivables: Array<{
+    id: number;
+    memberName: string;
+    description: string;
+    amount: number;
+    dueDate: string | null;
+  }>;
+  capacity: { netIncome: number; existingInstallments: number; dtiLimit: number };
+};
+
+/** Primer día `day` desde `from` (incluido). */
+function nextDayOfMonth(from: string, day: number): string {
+  const candidate = clampDayOfMonth(`${from.slice(0, 7)}-01`, day);
+  if (candidate >= from) return candidate;
+  return clampDayOfMonth(`${addMonthsToKey(from.slice(0, 7), 1)}-01`, day);
+}
+
+/**
+ * Base de la proyección: los eventos del calendario de los próximos 24 meses y
+ * lo que el calendario no trae con monto (familia, plan, saldo de tarjeta sin
+ * cuotas, apartados siguientes y lo vencido sin pagar de este mes).
+ */
+export function getProjectionData(base: PlanningBase = planningBase()): ProjectionData {
+  const { settings, debt, sources } = base;
+  const today = todayISO();
+  const from = isoAddDays(today, 1);
+  const to = monthEnd(addMonthsToKey(today.slice(0, 7), PROJECTION_MAX_MONTHS - 1));
+  const monthStart = `${today.slice(0, 7)}-01`;
+  // Sin familia: el calendario la trae en 0 y aquí se arma con monto.
+  const calendar = { ...sources, family: [] };
+
+  const events: ProjectionEvent[] = toProjectionEvents(eventsFor(calendar, { from, to }));
+
+  // Lo que vencía este mes y sigue sin pagar todavía va a salir: el saldo de hoy
+  // no lo descuenta.
+  for (const event of toProjectionEvents(eventsFor(calendar, { from: monthStart, to: today }))) {
+    if (event.amount >= 0 || event.reserved || event.date < monthStart) continue;
+    events.push({
+      ...event,
+      id: `overdue-${event.id}`,
+      date: from,
+      label: `Pendiente: ${event.label}`,
+      meta: `Era para el ${event.date}`,
+    });
+  }
+
+  // El calendario solo muestra el apartado vigente; la proyección cuenta además
+  // cada periodo siguiente como gasto en su fecha.
+  for (const rule of sources.recurring) {
+    if (!rule.reserve) continue;
+    let date = reserveIsOpen(rule, today)
+      ? nextReserveDate(rule, today)
+      : advanceRecurring(rule.next_run, rule);
+    for (let guard = 0; date <= to && guard < 1000; guard += 1, date = advanceRecurring(date, rule)) {
+      if (rule.end_date && date > rule.end_date) break;
+      if (date < from || isPausedOn(rule, date)) continue;
+      events.push({
+        id: `reserve-next-${rule.id}-${date}`,
+        date,
+        kind: "expense",
+        label: `Se aparta: ${rule.name}`,
+        amount: -rule.amount,
+        informational: false,
+        group: "fixed",
+      });
+    }
+  }
+
+  // Familia: lo que debes entra en su fecha (sin fecha o vencido, mañana). Lo que
+  // te deben no entra en la base.
+  const receivables: ProjectionData["receivables"] = [];
+  for (const entry of getFamilyEntries()) {
+    if (entry.status === "settled") continue;
+    const remaining = Math.max(0, entry.amount - entry.paid_amount);
+    if (remaining <= 0) continue;
+    const memberName = entry.member_name ?? "familiar";
+    if (entry.direction === "they_owe_me") {
+      receivables.push({
+        id: entry.id,
+        memberName,
+        description: entry.description,
+        amount: remaining,
+        dueDate: entry.due_date,
+      });
+      continue;
+    }
+    const date = entry.due_date && entry.due_date >= from ? entry.due_date : from;
+    if (date > to) continue;
+    events.push({
+      id: `family-${entry.id}`,
+      date,
+      kind: "expense",
+      label: `Debo a ${memberName}`,
+      amount: -remaining,
+      informational: false,
+      meta: entry.description || undefined,
+      group: "family",
+    });
+  }
+
+  // Compras del plan, con las mismas cuotas que calcula el Plan de compras.
+  const planItems: WishlistPlanItem[] = getWishlistItems("planned").map((item) => ({
+    id: item.id,
+    name: item.name,
+    amount: item.amount,
+    targetDate: item.target_date,
+    method: item.payment_method,
+    installments: item.installments,
+    card:
+      item.payment_method === "credit_card"
+        ? {
+            statementDay: item.statement_day ?? null,
+            paymentDay: item.payment_day ?? null,
+            creditLimit: item.credit_limit ?? null,
+            balance: 0,
+          }
+        : null,
+  }));
+  wishlistPlanOutflows(planItems, today).outflows.forEach((outflow, index) => {
+    const date = outflow.date < from ? from : outflow.date;
+    if (date > to) return;
+    events.push({
+      id: `plan-${outflow.itemId}-${index}`,
+      date,
+      kind: "expense",
+      label: outflow.label,
+      amount: -outflow.amount,
+      informational: false,
+      meta: "Plan de compras",
+      group: "plan",
+    });
+  });
+
+  // Saldo de tarjeta que no está detallado como deuda: se paga una vez, en la
+  // próxima fecha de pago de esa tarjeta.
+  const accountsById = new Map(getAccounts().map((account) => [account.id, account]));
+  const debtLines: DebtLine[] = [];
+  for (const card of debt.overview.unmodeled) {
+    if (card.mine <= 0) continue;
+    const date = nextDayOfMonth(from, accountsById.get(card.accountId)?.payment_day ?? 5);
+    events.push({
+      id: `card-${card.accountId}-${date}`,
+      date,
+      kind: "card",
+      label: `Pago ${card.accountName} (saldo sin cuotas)`,
+      amount: -card.mine,
+      informational: false,
+      meta: "Saldo que no está registrado como deuda",
+      group: "card",
+    });
+    debtLines.push({
+      id: `card-${card.accountId}`,
+      name: card.accountName,
+      balanceToday: card.mine,
+      fraction: 1,
+      rows: [],
+      until: date,
+    });
+  }
+
+  const debts: ProjectionData["debts"] = [];
+  for (const item of debt.overview.items) {
+    if (item.currentBalance <= 0) continue;
+    const fraction = debtUserFraction(item);
+    debts.push({
+      id: item.id,
+      name: item.name,
+      myBalance: item.myBalance,
+      payoffDate: item.payoffDate,
+      fromOther: fraction === 0,
+    });
+    if (fraction === 0 || item.myBalance <= 0) continue;
+    debtLines.push({
+      id: `debt-${item.id}`,
+      name: item.name,
+      balanceToday: item.myBalance,
+      fraction,
+      rows: item.schedule.rows.map((row) => ({
+        date: row.date,
+        balance: row.balance,
+        principal: row.principal,
+      })),
+    });
+  }
+
+  events.sort((a, b) => a.date.localeCompare(b.date) || a.label.localeCompare(b.label));
+
+  return {
+    today,
+    from,
+    to,
+    liquid: getLiquidBalance(),
+    events,
+    variable: getVariableSpending(today, debt.overview.items),
+    debtLines,
+    debts,
+    receivables,
+    capacity: {
+      netIncome: getMonthlyAverages(3).income || Number(settings.monthly_income || 0),
+      existingInstallments: debt.totalPayment,
+      dtiLimit: Number(settings.dti_limit || 30),
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* Dashboard aggregate                                                 */
 /* ------------------------------------------------------------------ */
 
@@ -1968,6 +2334,6 @@ export function getDashboardData(month: string) {
     planning,
     upcomingEvents,
     wishlist,
-    projectionMonths: nextMonths(7, month),
+    projection: getProjectionData(base),
   };
 }
