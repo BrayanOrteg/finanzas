@@ -602,6 +602,24 @@ una compra del plan no se restan: su gasto ya se excluyó por el enlace.
 **La deuda** al cierre de cada mes parte de tu saldo real de hoy y le resta lo que el cronograma
 amortiza hasta ese día (por tu fracción). Una deuda 100 % de otra persona se muestra "De otro".
 
+**Escenarios ("¿y si…?").** Cambios encima de la base que se activan o desactivan; se guardan al
+crearlos, activarlos o borrarlos (en el mismo `projection_settings`). Cada uno se traduce en
+movimientos con fecha (grupo "Escenarios") y, si crea o cambia una deuda, en su línea de deuda. Con
+alguno activo, el gráfico muestra la base y una línea por escenario (la base con ese escenario
+solo) con el nombre y el color que le pongas; con varios activos, además "Todos juntos". Las
+tarjetas y la tabla muestran todos los activos juntos, con la base al lado. "El mes X" es el día 1 de ese mes, o mañana si es el mes en curso;
+un escenario nuevo no puede empezar en un mes que ya pasó.
+
+| Escenario | Qué hace |
+|---|---|
+| Cambio de sueldo | Cada pago de sueldo desde ese mes cambia en la proporción nuevo ÷ "Ingreso mensual" de Ajustes. La prima no cambia |
+| Gasto o ingreso puntual | Un movimiento ese mes |
+| Préstamo nuevo | Entra el monto; las cuotas (`buildSchedule`) desde el día de pago del mes siguiente; su saldo suma a la deuda |
+| Compra a cuotas con tarjeta | No entra plata; las cuotas siguen el ciclo de la tarjeta (como el Plan de compras), tasa por defecto 0 % a 1 cuota y 27,9 % a más |
+| Abono extra a una deuda | Recalcula el cronograma desde la próxima cuota pendiente con el abono (sumado al ya guardado); los movimientos son la diferencia de cuota en cada fecha. Dice cuándo termina y cuánto interés ahorras. Una deuda admite un solo abono extra |
+| Presto plata | Sale ese mes y vuelve en uno o N meses desde el mes de devolución |
+| Plata que me deben | Una entrada de Familia o un monto en un mes, o todas las que tienen fecha, cada una en su fecha (vencidas: mañana) |
+
 El dashboard usa el mismo motor para "Proyección a 6 meses" (el mes en curso y 6 más), con los
 ajustes guardados del variable y sin escenarios.
 

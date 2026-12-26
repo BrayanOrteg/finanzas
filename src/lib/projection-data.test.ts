@@ -168,3 +168,44 @@ test("el saldo de tarjeta sin cuotas se paga una vez en su próxima fecha de pag
     [["Visa", 50_000_000, "2027-01-04"]],
   );
 });
+
+test("abono extra sobre datos reales: cuotas de la base + escenario = cronograma nuevo", async () => {
+  const { applyScenarios } = await import("@/lib/finance/scenarios");
+  const { buildSchedule } = await import("@/lib/finance/amortization");
+  const id = makeDebt({ name: "Moto", principal: 600_000_000, annual_rate_ea: 24, term_months: 12, start_date: "2026-12-15", payment_day: 10 });
+  const data = getProjectionData();
+  const debt = data.scenarioInputs.debts.find((item) => item.id === id)!;
+  const { events, debtLines } = applyScenarios(
+    [{ id: "x", active: true, type: "extra_payment", debtId: id, monthly: 50_000_000 }],
+    {
+      today: data.today,
+      from: data.from,
+      to: data.to,
+      baseEvents: data.events,
+      monthlyIncome: data.scenarioInputs.monthlyIncome,
+      debts: data.scenarioInputs.debts,
+      cards: data.scenarioInputs.cards,
+      receivables: data.receivables,
+    },
+    data.debtLines,
+  );
+  const fresh = buildSchedule({
+    ...debt.scheduleInput,
+    principal: debt.currentBalance,
+    monthlyPayment: debt.monthlyPayment,
+    extraPayment: 50_000_000,
+    startDate: data.today,
+    firstPaymentDate: debt.rows[0].date,
+  });
+  const byDate = new Map<string, number>();
+  for (const event of [...data.events.filter((item) => item.group === "debt"), ...events]) {
+    byDate.set(event.date, (byDate.get(event.date) ?? 0) + event.amount);
+  }
+  const expected = new Map(fresh.rows.map((row) => [row.date, -row.payment]));
+  assert.deepEqual(
+    [...byDate.entries()].filter(([, amount]) => amount !== 0),
+    [...expected.entries()],
+  );
+  assert.equal(debtLines.filter((line) => line.id === `debt-${id}`).length, 1);
+  assert.equal(debtLines.find((line) => line.id === `debt-${id}`)!.rows.length, fresh.rows.length);
+});
