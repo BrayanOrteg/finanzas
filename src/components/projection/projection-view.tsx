@@ -1,16 +1,24 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { CalendarRange, Sparkles, TrendingUp } from "lucide-react";
-import { buildProjection, type ProjectionInput } from "@/lib/finance/projection";
-import type { PayoffDebtInput } from "@/lib/finance/payoff";
-import { centsToInput, formatMoney, parseAmountToCents } from "@/lib/finance/money";
-import { nowMonthKey } from "@/lib/finance/dates";
+import { Fragment, useMemo, useState } from "react";
+import { ChevronDown, ChevronRight, TrendingUp } from "lucide-react";
+import type { ProjectionData } from "@/lib/queries";
+import {
+  buildCashflowProjection,
+  categoryMonthly,
+  debtBalanceByMonth,
+  monthEnd,
+  monthsOfRange,
+  NO_ADJUSTMENTS,
+  variableEvents,
+} from "@/lib/finance/projection";
+import { formatMoney } from "@/lib/finance/money";
+import { addMonthsToKey, formatDate } from "@/lib/finance/dates";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, Input, Select } from "@/components/ui/input";
-import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { ProjectionChart } from "@/components/charts/projection-chart";
+import { MinimumHint, MonthBreakdown } from "@/components/projection/month-breakdown";
 import {
   Table,
   TableBody,
@@ -20,306 +28,398 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
-const PRESETS = [
-  { key: "conservador", label: "Conservador", income: -2, expenses: 4 },
-  { key: "base", label: "Base", income: 0, expenses: 0 },
-  { key: "optimista", label: "Optimista", income: 6, expenses: 0 },
-] as const;
+function amountColor(cents: number): string {
+  if (cents < 0) return "text-negative";
+  if (cents > 0) return "text-positive";
+  return "";
+}
 
-export function ProjectionView({
-  defaultIncome,
-  incomeByMonth,
-  defaultExpenses,
-  defaultLiquid,
-  familyNet,
-  debts,
-  staticDebt = 0,
+function Stat({
+  label,
+  value,
+  sub,
+  tone = "default",
 }: {
-  defaultIncome: number;
-  /** Ingreso programado mes a mes (con pausas); null = no hay regla del sueldo. */
-  incomeByMonth: number[] | null;
-  defaultExpenses: number;
-  defaultLiquid: number;
-  familyNet: number;
-  debts: PayoffDebtInput[];
-  staticDebt?: number;
+  label: string;
+  value: React.ReactNode;
+  sub?: React.ReactNode;
+  tone?: "default" | "negative" | "positive";
 }) {
-  const [horizon, setHorizon] = useState("12");
-  const [income, setIncome] = useState(centsToInput(defaultIncome));
-  // Mientras no escribas un ingreso, cada mes usa el que tiene programado.
-  const [incomeEdited, setIncomeEdited] = useState(false);
-  const scheduledIncome = incomeEdited ? null : incomeByMonth;
-  const [expenses, setExpenses] = useState(centsToInput(defaultExpenses));
-  const [incomeGrowth, setIncomeGrowth] = useState("0");
-  const [expenseGrowth, setExpenseGrowth] = useState("0");
-  const [extraDebt, setExtraDebt] = useState("0");
-  const [preset, setPreset] = useState<string>("base");
+  const toneClass =
+    tone === "negative"
+      ? "text-negative"
+      : tone === "positive"
+        ? "text-positive"
+        : "";
+  return (
+    <div className="rounded-xl border border-border bg-background/40 p-3">
+      <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+        {label}
+      </p>
+      <p className={`tabular mt-1 text-lg font-semibold ${toneClass}`}>
+        {value}
+      </p>
+      {sub ? (
+        <p className="mt-0.5 text-[11px] text-muted-foreground">{sub}</p>
+      ) : null}
+    </div>
+  );
+}
 
-  const input: ProjectionInput = useMemo(
-    () => ({
-      startMonth: nowMonthKey(),
-      months: Number(horizon) || 12,
-      liquidBalance: defaultLiquid,
-      monthlyIncomeByMonth: scheduledIncome ?? [Math.max(0, parseAmountToCents(income) ?? 0)],
-      monthlyExpenses: Math.max(0, parseAmountToCents(expenses) ?? 0),
-      familyNet,
-      incomeGrowthPct: Number(incomeGrowth) || 0,
-      expenseGrowthPct: Number(expenseGrowth) || 0,
-      extraDebtPayment: Math.max(0, parseAmountToCents(extraDebt) ?? 0),
-      debts,
-      staticDebt,
-    }),
-    [horizon, income, scheduledIncome, expenses, incomeGrowth, expenseGrowth, extraDebt, defaultLiquid, familyNet, debts, staticDebt],
+export function ProjectionView({ data }: { data: ProjectionData }) {
+  const [horizon, setHorizon] = useState("12");
+  const [openMonth, setOpenMonth] = useState<string | null>(null);
+
+  const result = useMemo(() => {
+    const months = Number(horizon) || 12;
+    const to = monthEnd(addMonthsToKey(data.today.slice(0, 7), months - 1));
+    const events = [
+      ...data.events.filter((event) => event.date <= to),
+      ...variableEvents({
+        spending: data.variable,
+        adjustments: NO_ADJUSTMENTS,
+        from: data.from,
+        to,
+        today: data.today,
+      }),
+    ];
+    return buildCashflowProjection({
+      liquid: data.liquid,
+      from: data.from,
+      to,
+      events,
+      debtBalanceByMonth: debtBalanceByMonth(
+        data.debtLines,
+        monthsOfRange(data.from, to),
+        data.today,
+      ),
+    });
+  }, [data, horizon]);
+
+  const lastMonth = result.months[result.months.length - 1];
+  const debtToday = data.debtLines.reduce(
+    (sum, line) => sum + line.balanceToday,
+    0,
   );
 
-  const rows = useMemo(() => buildProjection(input), [input]);
-  const last = rows[rows.length - 1];
-  const totalSavings = rows.reduce((sum, row) => sum + row.savings, 0);
-  const initialDebt =
-    debts.reduce((sum, debt) => sum + debt.balance, 0) +
-    staticDebt;
-  const finalDebt = last?.debtBalance ?? 0;
+  const sortedDebts = useMemo(
+    () =>
+      [...data.debts].sort((a, b) => {
+        if (a.payoffDate === null && b.payoffDate === null)
+          return a.name.localeCompare(b.name);
+        if (a.payoffDate === null) return 1;
+        if (b.payoffDate === null) return -1;
+        return (
+          a.payoffDate.localeCompare(b.payoffDate) ||
+          a.name.localeCompare(b.name)
+        );
+      }),
+    [data.debts],
+  );
 
-  function applyPreset(key: (typeof PRESETS)[number]["key"]) {
-    const selected = PRESETS.find((item) => item.key === key);
-    if (!selected) return;
-    setPreset(key);
-    setIncomeGrowth(String(selected.income));
-    setExpenseGrowth(String(selected.expenses));
-  }
+  const totalReceivables = data.receivables.reduce(
+    (sum, item) => sum + item.amount,
+    0,
+  );
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat
+          label="Saldo al final"
+          value={formatMoney(result.finalBalance)}
+          sub={lastMonth?.label}
+        />
+        <Stat
+          label="Día más apretado"
+          value={formatMoney(result.tightest.balance)}
+          tone={result.tightest.balance < 0 ? "negative" : "default"}
+          sub={formatDate(result.tightest.date, "d MMM yyyy")}
+        />
+        <Stat
+          label="Primer día en negativo"
+          value={
+            result.firstNegative
+              ? formatDate(result.firstNegative, "d MMM yyyy")
+              : "Ninguno"
+          }
+          tone={result.firstNegative ? "negative" : "positive"}
+        />
+        <Stat
+          label="Deuda al final"
+          value={formatMoney(lastMonth?.debtBalance ?? 0)}
+          tone="negative"
+          sub={`hoy ${formatMoney(debtToday)}`}
+        />
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
-          <CardHeader>
+          <CardHeader className="flex-row items-start justify-between">
             <CardTitle className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-primary" />
-              Escenario
+              <TrendingUp className="h-4 w-4 text-primary" />
+              Evolución
             </CardTitle>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Parte de tu promedio real y ajusta lo que esperas.
-            </p>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-4">
-            <div className="grid grid-cols-2 gap-3">
-              <Field
-                label="Ingreso mensual"
-                hint={scheduledIncome ? "Según tus recurrentes, mes a mes" : undefined}
+            <div className="w-32">
+              <Select
+                value={horizon}
+                onChange={(event) => setHorizon(event.target.value)}
+                className="h-9"
               >
-                <Input
-                  value={income}
-                  onChange={(event) => {
-                    setIncome(event.target.value);
-                    setIncomeEdited(true);
-                  }}
-                  inputMode="decimal"
-                />
-              </Field>
-              <Field label="Gasto mensual">
-                <Input
-                  value={expenses}
-                  onChange={(event) => setExpenses(event.target.value)}
-                  inputMode="decimal"
-                />
-              </Field>
+                <option value="3">3 meses</option>
+                <option value="6">6 meses</option>
+                <option value="12">12 meses</option>
+                <option value="24">24 meses</option>
+              </Select>
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Crecimiento ingresos (% anual)">
-                <Input
-                  type="number"
-                  value={incomeGrowth}
-                  onChange={(event) => {
-                    setIncomeGrowth(event.target.value);
-                    setPreset("custom");
-                  }}
-                />
-              </Field>
-              <Field label="Crecimiento gastos (% anual)">
-                <Input
-                  type="number"
-                  value={expenseGrowth}
-                  onChange={(event) => {
-                    setExpenseGrowth(event.target.value);
-                    setPreset("custom");
-                  }}
-                />
-              </Field>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Horizonte">
-                <Select value={horizon} onChange={(event) => setHorizon(event.target.value)}>
-                  <option value="6">6 meses</option>
-                  <option value="12">12 meses</option>
-                  <option value="24">24 meses</option>
-                </Select>
-              </Field>
-              <Field label="Abono extra a deudas">
-                <Input
-                  value={extraDebt}
-                  onChange={(event) => setExtraDebt(event.target.value)}
-                  inputMode="decimal"
-                />
-              </Field>
-            </div>
-
-            <div>
-              <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                Escenarios rápidos
-              </p>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {PRESETS.map((item) => (
-                  <Button
-                    key={item.key}
-                    size="sm"
-                    variant={preset === item.key ? "default" : "outline"}
-                    onClick={() => applyPreset(item.key)}
-                    className="h-7 text-[10px]"
-                  >
-                    {item.label}
-                  </Button>
-                ))}
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-border bg-background/40 p-3 text-[10px] leading-relaxed text-muted-foreground">
-              {scheduledIncome
-                ? "La proyección usa los ingresos que tienes programados (si pausas el sueldo, esos meses no cuentan), tu gasto promedio de los últimos 3 meses"
-                : "La proyección usa tu promedio de los últimos 3 meses"}
-              , tus deudas actuales y el plan de pago simulado. No incluye imprevistos ni nuevas
-              deudas.
-              {staticDebt > 0 ? (
-                <>
-                  <br />
-                  <br />
-                  <span className="font-medium text-foreground">
-                    {formatMoney(staticDebt)} de tu saldo de tarjetas todavía no tiene cuotas
-                    detalladas
-                  </span>
-                  : esa plata se mantiene fija en la trayectoria porque todavía no hay cuotas
-                  registradas para pagarla. Detalla esas compras como deudas para que el plan de
-                  pago y la proyección del patrimonio sean exactos.
-                </>
-              ) : null}
-            </div>
+          </CardHeader>
+          <CardContent>
+            <ProjectionChart data={result.months} height={240} />
           </CardContent>
         </Card>
 
-        <div className="flex flex-col gap-4 lg:col-span-3">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div className="rounded-xl border border-primary/20 bg-primary/5 p-3">
-              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                Saldo líquido final
-              </p>
-              <p className="tabular mt-1 text-lg font-semibold text-primary">
-                {last ? formatMoney(last.liquid) : "—"}
-              </p>
-            </div>
-            <div className="rounded-xl border border-border bg-background/40 p-3">
-              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                Patrimonio neto
-              </p>
-              <p className="tabular mt-1 text-lg font-semibold">
-                {last ? formatMoney(last.netWorth) : "—"}
-              </p>
-            </div>
-            <div className="rounded-xl border border-border bg-background/40 p-3">
-              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                Deuda al final
-              </p>
-              <p className="tabular mt-1 text-lg font-semibold text-negative">
-                {formatMoney(finalDebt)}
-              </p>
-            </div>
-          </div>
-
+        <div className="flex flex-col gap-4">
           <Card>
-            <CardHeader className="flex-row items-start justify-between">
-              <div>
-                <CardTitle className="flex items-center gap-2">
-                  <TrendingUp className="h-4 w-4 text-primary" />
-                  Evolución proyectada
-                </CardTitle>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Saldo líquido vs. deuda total
-                </p>
-              </div>
-              <Badge tone="muted">
-                <CalendarRange className="mr-1 h-3 w-3" />
-                {rows.length} meses
-              </Badge>
+            <CardHeader>
+              <CardTitle>Cuándo termina cada deuda</CardTitle>
             </CardHeader>
             <CardContent>
-              <ProjectionChart data={rows} height={230} />
+              {sortedDebts.map((debt) => (
+                <div
+                  key={debt.id}
+                  className="flex items-center justify-between gap-3 border-b border-border/60 py-2 last:border-0"
+                >
+                  <span className="text-sm">{debt.name}</span>
+                  <span className="text-right">
+                    {debt.fromOther ? (
+                      <Badge tone="muted">De otro</Badge>
+                    ) : (
+                      <span className="tabular text-sm font-medium">
+                        {formatMoney(debt.myBalance)}
+                      </span>
+                    )}
+                    <span className="block text-[10px] text-muted-foreground">
+                      {!debt.payoffDate
+                        ? "sin fecha"
+                        : debt.payoffDate < data.today
+                          ? `atrasada: debía terminar en ${formatDate(debt.payoffDate, "MMM yyyy")}`
+                          : `termina ${formatDate(debt.payoffDate, "MMM yyyy")}`}
+                    </span>
+                  </span>
+                </div>
+              ))}
             </CardContent>
           </Card>
+
+          {data.receivables.length > 0 ? (
+            <Card>
+              <CardHeader>
+                <CardTitle>Lo que te deben</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="tabular mb-2 text-lg font-semibold text-positive">
+                  {formatMoney(totalReceivables)}
+                </p>
+                {data.receivables.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-3 border-b border-border/60 py-2 last:border-0"
+                  >
+                    <span className="text-sm">
+                      {item.memberName}
+                      <span className="block text-[10px] text-muted-foreground">
+                        {item.description}
+                      </span>
+                    </span>
+                    <span className="text-right">
+                      <span className="tabular text-sm">
+                        {formatMoney(item.amount)}
+                      </span>
+                      <span className="block text-[10px] text-muted-foreground">
+                        {item.dueDate
+                          ? `para el ${formatDate(item.dueDate, "d MMM yyyy")}`
+                          : "sin fecha"}
+                      </span>
+                    </span>
+                  </div>
+                ))}
+                <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
+                  No entra en la proyección: si esperas ese cobro, pronto podrás
+                  agregarlo como escenario.
+                </p>
+              </CardContent>
+            </Card>
+          ) : null}
         </div>
       </div>
 
       <Card>
-        <CardHeader className="flex-row items-start justify-between">
-          <div>
-            <CardTitle>Mes a mes</CardTitle>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Ahorro acumulado en el periodo: {formatMoney(totalSavings)}
-            </p>
-          </div>
-          <Badge tone="muted">
-            Deuda inicial {formatMoney(initialDebt, { compact: true })} →{" "}
-            {formatMoney(finalDebt, { compact: true })}
-          </Badge>
+        <CardHeader>
+          <CardTitle>Mes a mes</CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="max-h-[420px] overflow-auto rounded-xl border border-border">
+          <div className="overflow-x-auto rounded-xl border border-border">
             <Table>
               <TableHeader className="sticky top-0 bg-card">
                 <TableRow className="hover:bg-transparent">
                   <TableHead>Mes</TableHead>
                   <TableHead className="text-right">Ingresos</TableHead>
-                  <TableHead className="text-right">Gastos</TableHead>
-                  <TableHead className="text-right">Deudas</TableHead>
-                  <TableHead className="text-right">Ahorro</TableHead>
-                  <TableHead className="text-right">Saldo</TableHead>
+                  <TableHead className="text-right">Gastos fijos</TableHead>
+                  <TableHead className="text-right">Variable</TableHead>
+                  <TableHead className="text-right">Cuotas</TableHead>
+                  <TableHead className="text-right">Tarjeta</TableHead>
+                  <TableHead className="text-right">Familia</TableHead>
+                  <TableHead className="text-right">Plan</TableHead>
+                  <TableHead className="text-right">Saldo al cierre</TableHead>
+                  <TableHead className="text-right">
+                    <MinimumHint />
+                  </TableHead>
                   <TableHead className="text-right">Deuda</TableHead>
-                  <TableHead className="text-right">Patrimonio</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {rows.map((row) => (
-                  <TableRow key={row.month}>
-                    <TableCell className="whitespace-nowrap text-[11px] font-medium capitalize">
-                      {row.label}
-                    </TableCell>
-                    <TableCell className="tabular text-right text-[11px] text-positive">
-                      {formatMoney(row.income, { compact: true })}
-                    </TableCell>
-                    <TableCell className="tabular text-right text-[11px] text-negative">
-                      {formatMoney(row.expenses, { compact: true })}
-                    </TableCell>
-                    <TableCell className="tabular text-right text-[11px]">
-                      {formatMoney(row.debtPayment, { compact: true })}
-                    </TableCell>
-                    <TableCell
-                      className={`tabular text-right text-[11px] ${
-                        row.savings >= 0 ? "text-positive" : "text-negative"
-                      }`}
+                {result.months.map((month) => (
+                  <Fragment key={month.month}>
+                    <TableRow
+                      className="cursor-pointer"
+                      onClick={() =>
+                        setOpenMonth(
+                          openMonth === month.month ? null : month.month,
+                        )
+                      }
                     >
-                      {formatMoney(row.savings, { compact: true, signed: true })}
-                    </TableCell>
-                    <TableCell className="tabular text-right text-[11px] font-medium">
-                      {formatMoney(row.liquid, { compact: true })}
-                    </TableCell>
-                    <TableCell className="tabular text-right text-[11px] text-muted-foreground">
-                      {formatMoney(row.debtBalance, { compact: true })}
-                    </TableCell>
-                    <TableCell className="tabular text-right text-[11px]">
-                      {formatMoney(row.netWorth, { compact: true })}
-                    </TableCell>
-                  </TableRow>
+                      <TableCell className="whitespace-nowrap text-[11px] font-medium capitalize">
+                        <span className="inline-flex items-center gap-1">
+                          {openMonth === month.month ? (
+                            <ChevronDown className="h-3 w-3" />
+                          ) : (
+                            <ChevronRight className="h-3 w-3" />
+                          )}
+                          {month.label}
+                        </span>
+                      </TableCell>
+                      <TableCell
+                        className={`tabular text-right text-[11px] ${amountColor(month.byGroup.income)}`}
+                      >
+                        {formatMoney(month.byGroup.income, { compact: true })}
+                      </TableCell>
+                      <TableCell
+                        className={`tabular text-right text-[11px] ${amountColor(month.byGroup.fixed)}`}
+                      >
+                        {formatMoney(month.byGroup.fixed, { compact: true })}
+                      </TableCell>
+                      <TableCell
+                        className={`tabular text-right text-[11px] ${amountColor(month.byGroup.variable)}`}
+                      >
+                        {formatMoney(month.byGroup.variable, { compact: true })}
+                      </TableCell>
+                      <TableCell
+                        className={`tabular text-right text-[11px] ${amountColor(month.byGroup.debt)}`}
+                      >
+                        {formatMoney(month.byGroup.debt, { compact: true })}
+                      </TableCell>
+                      <TableCell
+                        className={`tabular text-right text-[11px] ${amountColor(month.byGroup.card)}`}
+                      >
+                        {formatMoney(month.byGroup.card, { compact: true })}
+                      </TableCell>
+                      <TableCell
+                        className={`tabular text-right text-[11px] ${amountColor(month.byGroup.family)}`}
+                      >
+                        {formatMoney(month.byGroup.family, { compact: true })}
+                      </TableCell>
+                      <TableCell
+                        className={`tabular text-right text-[11px] ${amountColor(month.byGroup.plan)}`}
+                      >
+                        {formatMoney(month.byGroup.plan, { compact: true })}
+                      </TableCell>
+                      <TableCell className="tabular text-right text-[11px] font-medium">
+                        {formatMoney(month.closing, { compact: true })}
+                      </TableCell>
+                      <TableCell className="text-right text-[11px]">
+                        <span
+                          className={`tabular ${month.minBalance < 0 ? "text-negative" : ""}`}
+                        >
+                          {formatMoney(month.minBalance, { compact: true })}
+                        </span>
+                        <span className="block text-[10px] text-muted-foreground">
+                          {formatDate(month.minBalanceDate, "d MMM")}
+                        </span>
+                      </TableCell>
+                      <TableCell className="tabular text-right text-[11px] text-muted-foreground">
+                        {formatMoney(month.debtBalance, { compact: true })}
+                      </TableCell>
+                    </TableRow>
+                    {openMonth === month.month ? (
+                      <TableRow className="hover:bg-transparent">
+                        <TableCell colSpan={11} className="bg-muted/20 p-0">
+                          <MonthBreakdown month={month} />
+                        </TableCell>
+                      </TableRow>
+                    ) : null}
+                  </Fragment>
                 ))}
               </TableBody>
             </Table>
           </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Gasto variable por categoría</CardTitle>
+          {data.variable.windowDays > 0 ? (
+            <p className="mt-1 text-xs text-muted-foreground">
+              Promedio de {data.variable.windowDays} días (desde{" "}
+              {formatDate(data.variable.windowStart ?? "", "d MMM")})
+            </p>
+          ) : null}
+        </CardHeader>
+        <CardContent>
+          {data.variable.windowDays === 0 ? (
+            <p className="rounded border border-warning/20 bg-warning/5 px-3 py-2 text-xs text-warning">
+              Todavía no hay gastos para calcular el promedio.
+            </p>
+          ) : data.variable.windowDays < 30 ? (
+            <p className="rounded border border-warning/20 bg-warning/5 px-3 py-2 text-xs text-warning">
+              Hay menos de 30 días de historial: el promedio todavía es frágil.
+            </p>
+          ) : null}
+
+          {data.variable.categories.map((category) => (
+            <div
+              key={category.id}
+              className="flex items-center justify-between gap-3 border-b border-border/60 py-2 last:border-0"
+            >
+              <span className="flex items-center gap-2 text-sm">
+                <span
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ background: category.color }}
+                />
+                {category.name}
+              </span>
+              <span className="text-right">
+                <span className="tabular text-sm">
+                  {formatMoney(categoryMonthly(category, NO_ADJUSTMENTS, 30))} /
+                  mes
+                </span>
+                <span className="block text-[10px] text-muted-foreground">
+                  este mes {formatMoney(category.spentThisMonth)}
+                </span>
+              </span>
+            </div>
+          ))}
+
+          {data.variable.installments.windowTotal > 0 ? (
+            <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
+              Ya se descontaron{" "}
+              {formatMoney(data.variable.installments.windowTotal)} de compras
+              con tarjeta que son deudas a cuotas: sus cuotas salen en Cuotas.
+            </p>
+          ) : null}
+          <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
+            Es consumo: incluye lo que pagas con tarjeta.
+          </p>
         </CardContent>
       </Card>
     </div>

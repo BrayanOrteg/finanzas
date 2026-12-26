@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import type { ProjectionRow } from "@/lib/finance/projection";
+import type { ProjectionMonth } from "@/lib/finance/projection";
 import { formatMoney } from "@/lib/finance/money";
 
 function TooltipCard({ active, payload, label }: any) {
@@ -31,18 +31,31 @@ function TooltipCard({ active, payload, label }: any) {
   );
 }
 
+/**
+ * Saldo líquido al cierre de cada mes y deuda. Con `scenario`, dibuja también
+ * el saldo y la deuda del escenario para compararlos con la base.
+ */
 export function ProjectionChart({
   data,
+  scenario = null,
   height = 220,
 }: {
-  data: ProjectionRow[];
+  data: ProjectionMonth[];
+  scenario?: ProjectionMonth[] | null;
   height?: number;
 }) {
   const gradientId = `liquid-${useId().replace(/:/g, "")}`;
+  const rows = data.map((month, index) => ({
+    label: month.label,
+    closing: month.closing,
+    debtBalance: month.debtBalance,
+    scenarioClosing: scenario?.[index]?.closing,
+    scenarioDebt: scenario?.[index]?.debtBalance,
+  }));
   return (
     <div style={{ height }} className="w-full">
       <ResponsiveContainer width="100%" height="100%">
-        <AreaChart data={data} margin={{ top: 8, right: 6, left: 0, bottom: 0 }}>
+        <AreaChart data={rows} margin={{ top: 8, right: 6, left: 0, bottom: 0 }}>
           <defs>
             <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stopColor="#3e7d70" stopOpacity={0.35} />
@@ -67,8 +80,8 @@ export function ProjectionChart({
           <Tooltip content={<TooltipCard />} />
           <Area
             type="monotone"
-            dataKey="liquid"
-            name="Saldo líquido"
+            dataKey="closing"
+            name={scenario ? "Saldo (base)" : "Saldo líquido"}
             stroke="#3e7d70"
             strokeWidth={2}
             fill={`url(#${gradientId})`}
@@ -76,12 +89,33 @@ export function ProjectionChart({
           <Area
             type="monotone"
             dataKey="debtBalance"
-            name="Deuda"
+            name={scenario ? "Deuda (base)" : "Deuda"}
             stroke="#c1272d"
             strokeWidth={1.5}
             strokeDasharray="4 4"
             fill="transparent"
           />
+          {scenario ? (
+            <Area
+              type="monotone"
+              dataKey="scenarioClosing"
+              name="Saldo (escenario)"
+              stroke="#c9a227"
+              strokeWidth={2}
+              fill="transparent"
+            />
+          ) : null}
+          {scenario ? (
+            <Area
+              type="monotone"
+              dataKey="scenarioDebt"
+              name="Deuda (escenario)"
+              stroke="#d9822b"
+              strokeWidth={1.5}
+              strokeDasharray="2 3"
+              fill="transparent"
+            />
+          ) : null}
         </AreaChart>
       </ResponsiveContainer>
     </div>

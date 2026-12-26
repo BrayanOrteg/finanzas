@@ -6,10 +6,17 @@ import {
   getGrossAssets,
   getPrimaReceipts,
 } from "@/lib/queries";
-import { buildProjection, debtsForProjection } from "@/lib/finance/projection";
+import {
+  NO_ADJUSTMENTS,
+  buildCashflowProjection,
+  debtBalanceByMonth,
+  monthEnd,
+  monthsOfRange,
+  variableEvents,
+} from "@/lib/finance/projection";
 import { taxInputsFromSettings } from "@/lib/finance/tax-inputs";
 import { formatMoney } from "@/lib/finance/money";
-import { formatDate, monthLabel, nowMonthKey, todayISO } from "@/lib/finance/dates";
+import { addMonthsToKey, formatDate, monthLabel, nowMonthKey, todayISO } from "@/lib/finance/dates";
 import { PageHeader } from "@/components/ui/page-header";
 import { MonthPicker } from "@/components/layout/month-picker";
 import { StatCard } from "@/components/ui/stat-card";
@@ -62,18 +69,29 @@ export default async function DashboardPage({
     primaReceipts: getPrimaReceipts(),
   });
   // Siempre desde hoy: los saldos son los actuales aunque mires un mes pasado.
-  const projection = buildProjection({
-    startMonth: nowMonthKey(),
-    months: 7,
-    liquidBalance: data.liquid,
-    monthlyIncomeByMonth: data.planning.monthlyIncomeByMonth ?? [averageIncome],
-    monthlyExpenses: data.averages.expenses,
-    familyNet: data.family.net,
-    incomeGrowthPct: 0,
-    expenseGrowthPct: 0,
-    extraDebtPayment: 0,
-    ...debtsForProjection(data.debt.overview.items, data.debt.overview.unmodeled),
-  });
+  // El mes en curso y 6 más, solo la base (sin escenarios).
+  const base = data.projection;
+  const projectionTo = monthEnd(addMonthsToKey(base.today.slice(0, 7), 6));
+  const projection = buildCashflowProjection({
+    liquid: base.liquid,
+    from: base.from,
+    to: projectionTo,
+    events: [
+      ...base.events.filter((event) => event.date <= projectionTo),
+      ...variableEvents({
+        spending: base.variable,
+        adjustments: NO_ADJUSTMENTS,
+        from: base.from,
+        to: projectionTo,
+        today: base.today,
+      }),
+    ],
+    debtBalanceByMonth: debtBalanceByMonth(
+      base.debtLines,
+      monthsOfRange(base.from, projectionTo),
+      base.today,
+    ),
+  }).months;
   const projectionEnd = projection[projection.length - 1];
   const savingsDelta = delta(data.summary.savings, data.summary.prevSavings);
 
@@ -262,17 +280,17 @@ export default async function DashboardPage({
             <div>
               <CardTitle>Proyección a 6 meses</CardTitle>
               <p className="mt-1 text-xs text-muted-foreground">
-                Saldo líquido estimado si mantienes tu ritmo actual
+                Saldo líquido al cierre de cada mes, con tu gasto variable promedio
               </p>
             </div>
             <Badge tone="positive">
-              {projectionEnd ? formatMoney(projectionEnd.liquid) : "—"}
+              {projectionEnd ? formatMoney(projectionEnd.closing) : "—"}
             </Badge>
           </CardHeader>
           <CardContent>
             <ProjectionChart data={projection} height={200} />
             <div className="mt-2 flex items-center justify-between text-[10px] text-muted-foreground">
-              <span>Proyección base · sin cambios de ingreso ni gasto</span>
+              <span>Proyección base · sin escenarios</span>
               <Link href="/proyeccion" className="text-primary">
                 Ajustar escenario →
               </Link>
